@@ -6,7 +6,8 @@ enum class PermissionActionType {
     ACCESSIBILITY_SERVICE,
     USAGE_ACCESS,
     OVERLAY_PERMISSION,
-    RUNTIME_BLE_AND_NOTIFICATIONS
+    RUNTIME_BLE_AND_NOTIFICATIONS,
+    RUNTIME_SMS
 }
 
 data class CapabilityItem(
@@ -110,6 +111,8 @@ data class SystemStateSnapshot(
     val brightnessValue: Int,
     val ringerMode: Int,
     val dndFilter: Int,
+    val accelerometerRotation: Int = -1,
+    val wifiEnabled: Boolean? = null,
     val timestamp: Long = System.currentTimeMillis()
 )
 

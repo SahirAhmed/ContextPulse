@@ -251,7 +251,7 @@ fun WidgetConfigureScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Live Widget Interactive Preview
+        // Live Widget Interactive Preview (mirrors dynamic slot collapsing on Home Screen)
         Text(
             text = "LIVE WIDGET PREVIEW",
             color = theme.tertiary,
@@ -261,6 +261,10 @@ fun WidgetConfigureScreen(
         )
 
         Spacer(modifier = Modifier.height(8.dp))
+
+        val selectedRoomsPreview = remember(selectedIds, rooms) {
+            selectedIds.mapNotNull { id -> rooms.find { it.id == id } }.take(maxSlots)
+        }
 
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -283,51 +287,83 @@ fun WidgetConfigureScreen(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    val rowsCount = if (maxSlots > 3) 2 else 1
-                    for (row in 0 until rowsCount) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    if (selectedRoomsPreview.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(if (maxSlots > 3) 96.dp else 50.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(theme.surfaceVariant.copy(alpha = 0.5f))
+                                .border(1.dp, theme.border, RoundedCornerShape(12.dp))
+                                .padding(8.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            for (col in 0 until 3) {
-                                val slotIdx = row * 3 + col
-                                val profileId = selectedIds.getOrNull(slotIdx)
-                                val room = rooms.find { it.id == profileId }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "+ Select Contexts",
+                                    color = theme.tertiary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                                Text(
+                                    text = "Pick 1 to $maxSlots contexts below — layout resizes automatically",
+                                    color = theme.textSecondary,
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                    } else {
+                        val previewRows: List<List<RoomItem>> = when {
+                            maxSlots <= 3 -> listOf(selectedRoomsPreview)
+                            selectedRoomsPreview.size <= 3 -> listOf(selectedRoomsPreview)
+                            selectedRoomsPreview.size == 4 -> listOf(
+                                selectedRoomsPreview.subList(0, 2),
+                                selectedRoomsPreview.subList(2, 4)
+                            )
+                            else -> listOf(
+                                selectedRoomsPreview.subList(0, 3),
+                                selectedRoomsPreview.subList(3, selectedRoomsPreview.size)
+                            )
+                        }
+                        val cellHeight = if (maxSlots > 3 && previewRows.size == 1) 88.dp else 50.dp
 
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(50.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(
-                                            when {
-                                                room == null -> theme.surfaceVariant.copy(alpha = 0.5f)
-                                                room.id == activeRoomId -> theme.primary
-                                                else -> theme.surfaceVariant
-                                            }
-                                        )
-                                        .border(
-                                            1.dp,
-                                            if (room?.id == activeRoomId) theme.primary else theme.border,
-                                            RoundedCornerShape(12.dp)
-                                        )
-                                        .padding(4.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(
-                                            text = room?.name ?: "Empty Slot",
-                                            color = if (room?.id == activeRoomId) theme.onPrimary else theme.textPrimary,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.5.sp,
-                                            maxLines = 1
-                                        )
-                                        Text(
-                                            text = if (room?.id == activeRoomId) "ACTIVE" else if (room != null) "Slot ${slotIdx + 1}" else "Not in use",
-                                            color = if (room?.id == activeRoomId) theme.onPrimary.copy(alpha = 0.85f) else theme.tertiary,
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
+                        previewRows.forEach { rowRooms ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                rowRooms.forEach { room ->
+                                    val isAct = room.id == activeRoomId
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(cellHeight)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isAct) theme.primary else theme.surfaceVariant)
+                                            .border(
+                                                1.dp,
+                                                if (isAct) theme.primary else theme.border,
+                                                RoundedCornerShape(12.dp)
+                                            )
+                                            .padding(4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                text = room.name,
+                                                color = if (isAct) theme.onPrimary else theme.textPrimary,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = if (isAct) "ACTIVE • Tap to exit" else "Switch",
+                                                color = if (isAct) theme.onPrimary.copy(alpha = 0.85f) else theme.tertiary,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -340,7 +376,7 @@ fun WidgetConfigureScreen(
         Spacer(modifier = Modifier.height(18.dp))
 
         Text(
-            text = "Select and arrange your widget contexts (use arrows to reorder):",
+            text = "Choose 1 to $maxSlots contexts (widget dynamically fills space; use arrows to reorder):",
             color = theme.textSecondary,
             fontSize = 12.5.sp
         )

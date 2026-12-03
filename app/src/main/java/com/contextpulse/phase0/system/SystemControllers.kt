@@ -19,9 +19,17 @@ import android.service.notification.Condition
 import android.service.notification.ZenPolicy
 import android.util.Log
 import android.app.PendingIntent
+import android.net.ConnectivityManager
+import android.net.wifi.WifiManager
+import android.nfc.NfcAdapter
+import android.telephony.TelephonyManager
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.contextpulse.phase0.Phase0Application
+import com.contextpulse.phase0.model.PhoneSettingsConfig
+import com.contextpulse.phase0.model.RingerVolumeAction
 import com.contextpulse.phase0.model.SystemStateSnapshot
+import com.contextpulse.phase0.model.ToggleSettingAction
 import com.contextpulse.phase0.model.ZenRuleOpResult
 import com.contextpulse.phase0.ui.MainActivity
 
@@ -528,6 +536,7 @@ object SystemControllers {
         val (mode, brightness) = getCurrentBrightness(context)
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
 
         val ringer = audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
         val dnd = if (nm?.isNotificationPolicyAccessGranted == true) {
@@ -535,19 +544,32 @@ object SystemControllers {
         } else {
             NotificationManager.INTERRUPTION_FILTER_ALL
         }
+        val accelRotation = try {
+            Settings.System.getInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, -1)
+        } catch (_: Exception) {
+            -1
+        }
+        val wifiEnabled = try {
+            wm?.isWifiEnabled
+        } catch (_: Exception) {
+            null
+        }
 
         return SystemStateSnapshot(
             brightnessMode = mode,
             brightnessValue = brightness,
             ringerMode = ringer,
-            dndFilter = dnd
+            dndFilter = dnd,
+            accelerometerRotation = accelRotation,
+            wifiEnabled = wifiEnabled
         )
     }
 
     fun restoreSystemState(context: Context, snapshot: SystemStateSnapshot): Boolean {
         var success = true
 
-        // 1. Restore Brightness
+        // 1. Restore Brightness (clear window override + system settings)
+        restoreBrightness(context)
         if (canModifySystemSettings(context)) {
             try {
                 Settings.System.putInt(
@@ -559,7 +581,7 @@ object SystemControllers {
                     Settings.System.putInt(
                         context.contentResolver,
                         Settings.System.SCREEN_BRIGHTNESS,
-                        snapshot.brightnessValue
+                        snapshot.brightnessValue.coerceIn(1, 255)
                     )
                 }
             } catch (e: Exception) {
@@ -567,25 +589,268 @@ object SystemControllers {
             }
         }
 
-        // 2. Restore DND
+        // 2. Restore DND interruption filter & deactivate ContextPulse AutomaticZenRule
         if (isDndAccessGranted(context)) {
             try {
-                // Deactivate room AutomaticZenRule
                 setAutomaticZenRuleState(context, "ContextPulse Room Rule", false)
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.setInterruptionFilter(snapshot.dndFilter)
             } catch (e: Exception) {
                 success = false
             }
         }
 
-        // 3. Restore Ringer Mode
+        // 3. Restore Ringer Mode (safe once DND baseline is restored)
         try {
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            audioManager?.ringerMode = snapshot.ringerMode
+            if (audioManager != null) {
+                if (snapshot.ringerMode != AudioManager.RINGER_MODE_SILENT || isDndAccessGranted(context)) {
+                    audioManager.ringerMode = snapshot.ringerMode
+                }
+            }
         } catch (e: Exception) {
-            // Can be suppressed if system DND is active
+            // Can be suppressed if system DND policy restricts changes
+        }
+
+        // 4. Restore Orientation Lock (accelerometer rotation)
+        if (snapshot.accelerometerRotation in 0..1 && canModifySystemSettings(context)) {
+            try {
+                Settings.System.putInt(
+                    context.contentResolver,
+                    Settings.System.ACCELEROMETER_ROTATION,
+                    snapshot.accelerometerRotation
+                )
+            } catch (_: Exception) {
+            }
+        }
+
+        // 5. Restore Wi-Fi state on Android < Q (silent toggle supported by OS)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && snapshot.wifiEnabled != null) {
+            try {
+                val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                @Suppress("DEPRECATION")
+                wm?.setWifiEnabled(snapshot.wifiEnabled)
+            } catch (_: Exception) {
+            }
         }
 
         return success
+    }
+
+    // ==========================================
+    // Phone Settings Automation (Wi-Fi, Data, Volume, NFC, Orientation)
+    // ==========================================
+
+    fun restoreOrientation(context: Context, savedRotation: Int) {
+        if (savedRotation !in 0..1 || !canModifySystemSettings(context)) return
+        try {
+            Settings.System.putInt(
+                context.contentResolver,
+                Settings.System.ACCELEROMETER_ROTATION,
+                savedRotation
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed restoring orientation baseline", e)
+        }
+    }
+
+    fun restoreRinger(context: Context, savedRinger: Int) {
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (savedRinger == AudioManager.RINGER_MODE_SILENT && !isDndAccessGranted(context)) return
+            am.ringerMode = savedRinger
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed restoring ringer baseline", e)
+        }
+    }
+
+    /**
+     * Applies configured Phone Settings toggles (Wi-Fi, Mobile Data, Volume/Ringer, NFC, Orientation).
+     * When [allowInteractivePanels] is true (e.g., direct context transitions), opens the official Android
+     * quick-toggle Settings Panel if the OS restricts direct background toggling (Android 10+ Wi-Fi/Data/NFC).
+     */
+    fun applyPhoneSettings(
+        context: Context,
+        config: PhoneSettingsConfig,
+        allowInteractivePanels: Boolean = true
+    ): List<String> {
+        if (!config.hasAnyConfigured()) return emptyList()
+        val results = mutableListOf<String>()
+        var openedPanelToast: String? = null
+
+        // 1. Ringer / Volume Mode (Ringer / Vibrate / Silent)
+        when (config.ringerVolume) {
+            RingerVolumeAction.UNCHANGED -> {}
+            RingerVolumeAction.RINGER -> {
+                try {
+                    val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    am?.ringerMode = AudioManager.RINGER_MODE_NORMAL
+                    results.add("Volume: Ringer")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed setting ringer normal", e)
+                }
+            }
+            RingerVolumeAction.VIBRATE -> {
+                try {
+                    val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    am?.ringerMode = AudioManager.RINGER_MODE_VIBRATE
+                    results.add("Volume: Vibrate")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed setting vibrate mode", e)
+                }
+            }
+            RingerVolumeAction.SILENT -> {
+                try {
+                    if (isDndAccessGranted(context)) {
+                        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                        am?.ringerMode = AudioManager.RINGER_MODE_SILENT
+                        results.add("Volume: Silent")
+                    } else {
+                        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                        am?.ringerMode = AudioManager.RINGER_MODE_VIBRATE
+                        results.add("Volume: Vibrate (grant DND access for Silent)")
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed setting silent mode", e)
+                }
+            }
+        }
+
+        // 2. Orientation Lock (Lock = ACCELEROMETER_ROTATION 0, Auto-Rotate = 1)
+        if (config.orientationLocked != ToggleSettingAction.UNCHANGED) {
+            val wantLocked = config.orientationLocked == ToggleSettingAction.ON
+            if (canModifySystemSettings(context)) {
+                try {
+                    Settings.System.putInt(
+                        context.contentResolver,
+                        Settings.System.ACCELEROMETER_ROTATION,
+                        if (wantLocked) 0 else 1
+                    )
+                    results.add(if (wantLocked) "Orientation: Locked" else "Orientation: Auto-Rotate")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed updating orientation lock", e)
+                }
+            } else {
+                results.add("Orientation: Needs Modify Settings permission")
+            }
+        }
+
+        // 3. Wi-Fi
+        if (config.wifi != ToggleSettingAction.UNCHANGED) {
+            val targetWifi = config.wifi == ToggleSettingAction.ON
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val alreadyMatches = try { wm?.isWifiEnabled == targetWifi } catch (_: Exception) { false }
+            if (alreadyMatches) {
+                results.add("Wi-Fi: Already ${config.wifi.label}")
+            } else {
+                var toggled = false
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    try {
+                        @Suppress("DEPRECATION")
+                        toggled = wm?.setWifiEnabled(targetWifi) == true
+                    } catch (_: Exception) {}
+                }
+                if (!toggled && allowInteractivePanels) {
+                    try {
+                        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            Intent(Settings.Panel.ACTION_WIFI)
+                        } else {
+                            Intent(Settings.ACTION_WIFI_SETTINGS)
+                        }.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        context.startActivity(intent)
+                        openedPanelToast = "Toggle Wi-Fi ${config.wifi.label} in panel"
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Unable to open Wi-Fi panel", e)
+                    }
+                }
+                results.add(if (toggled) "Wi-Fi: ${config.wifi.label}" else "Wi-Fi: Prompted ${config.wifi.label}")
+            }
+        }
+
+        // 4. Mobile Data
+        if (config.mobileData != ToggleSettingAction.UNCHANGED) {
+            val targetData = config.mobileData == ToggleSettingAction.ON
+            val currentData = isMobileDataEnabledBestEffort(context)
+            if (currentData != null && currentData == targetData) {
+                results.add("Mobile Data: Already ${config.mobileData.label}")
+            } else {
+                var toggled = false
+                try {
+                    toggled = Settings.Global.putInt(context.contentResolver, "mobile_data", if (targetData) 1 else 0)
+                } catch (_: Exception) {}
+                if (!toggled && allowInteractivePanels) {
+                    try {
+                        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                        } else {
+                            Intent(Settings.ACTION_WIRELESS_SETTINGS)
+                        }.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        context.startActivity(intent)
+                        openedPanelToast = "Toggle Mobile Data ${config.mobileData.label} in panel"
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Unable to open Mobile Data settings", e)
+                    }
+                }
+                results.add(if (toggled) "Mobile Data: ${config.mobileData.label}" else "Mobile Data: Prompted ${config.mobileData.label}")
+            }
+        }
+
+        // 5. NFC
+        if (config.nfc != ToggleSettingAction.UNCHANGED) {
+            val targetNfc = config.nfc == ToggleSettingAction.ON
+            val adapter = try { NfcAdapter.getDefaultAdapter(context) } catch (_: Exception) { null }
+            if (adapter == null) {
+                results.add("NFC: Unavailable")
+            } else if (adapter.isEnabled == targetNfc) {
+                results.add("NFC: Already ${config.nfc.label}")
+            } else {
+                var toggled = false
+                try {
+                    val methodName = if (targetNfc) "enable" else "disable"
+                    val res = NfcAdapter::class.java.getMethod(methodName).invoke(adapter) as? Boolean
+                    toggled = res == true
+                } catch (_: Exception) {}
+                if (!toggled && allowInteractivePanels) {
+                    try {
+                        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            Intent(Settings.Panel.ACTION_NFC)
+                        } else {
+                            Intent(Settings.ACTION_NFC_SETTINGS)
+                        }.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        context.startActivity(intent)
+                        openedPanelToast = "Toggle NFC ${config.nfc.label} in panel"
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Unable to open NFC settings", e)
+                    }
+                }
+                results.add(if (toggled) "NFC: ${config.nfc.label}" else "NFC: Prompted ${config.nfc.label}")
+            }
+        }
+
+        if (openedPanelToast != null && allowInteractivePanels) {
+            try {
+                Toast.makeText(context, openedPanelToast, Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {}
+        }
+
+        return results
+    }
+
+    private fun isMobileDataEnabledBestEffort(context: Context): Boolean? {
+        return try {
+            val setting = Settings.Global.getInt(context.contentResolver, "mobile_data", -1)
+            if (setting == 0 || setting == 1) return setting == 1
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+                tm?.isDataEnabled
+            } else {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                @Suppress("DEPRECATION")
+                cm?.activeNetworkInfo?.type == ConnectivityManager.TYPE_MOBILE
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     // ==========================================

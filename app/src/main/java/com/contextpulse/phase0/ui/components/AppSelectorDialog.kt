@@ -488,7 +488,9 @@ fun SingleAppSelectorDialog(
     context: Context,
     selectedPackage: String,
     onDismiss: () -> Unit,
-    onSelectApp: (packageName: String, appName: String) -> Unit
+    onSelectApp: (packageName: String, appName: String) -> Unit,
+    title: String = "Select App to Auto-Open",
+    subtitle: String = "Tap an app to automatically launch when this mode activates"
 ) {
     val theme = LocalContextPulseTheme.current
     val listState = rememberLazyListState()
@@ -536,13 +538,13 @@ fun SingleAppSelectorDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Select App to Auto-Open",
+                            text = title,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             color = theme.textPrimary
                         )
                         Text(
-                            text = "Tap an app to automatically launch when this mode activates",
+                            text = subtitle,
                             fontSize = 11.5.sp,
                             color = theme.textSecondary
                         )
@@ -1273,4 +1275,302 @@ fun RestrictedAppsManagerDialog(
         }
     }
 }
+
+/**
+ * Multi-select picker for the floating App Drawer overlay (up to [maxSelection] apps, default 4).
+ */
+@Composable
+fun AppDrawerPickerDialog(
+    context: Context,
+    initialApps: List<com.contextpulse.phase0.model.QuickAppShortcut>,
+    maxSelection: Int = 4,
+    onDismiss: () -> Unit,
+    onConfirm: (List<com.contextpulse.phase0.model.QuickAppShortcut>) -> Unit
+) {
+    val theme = LocalContextPulseTheme.current
+    val listState = rememberLazyListState()
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedApps by remember {
+        mutableStateOf(initialApps.distinctBy { it.packageName }.take(maxSelection))
+    }
+
+    val installedApps by remember {
+        mutableStateOf(loadInstalledApps(context))
+    }
+
+    val filteredApps = remember(searchQuery, installedApps) {
+        if (searchQuery.isBlank()) {
+            installedApps
+        } else {
+            installedApps.filter {
+                it.name.contains(searchQuery, ignoreCase = true) ||
+                    it.packageName.contains(searchQuery, ignoreCase = true)
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = theme.surface,
+            border = BorderStroke(1.dp, theme.border),
+            shadowElevation = 20.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 640.dp)
+                .fillMaxHeight(0.85f)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(20.dp)
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Choose App Drawer Shortcuts",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = theme.textPrimary
+                        )
+                        Text(
+                            text = "${selectedApps.size}/$maxSelection Selected • Tap apps for quick overlay drawer",
+                            fontSize = 12.sp,
+                            color = theme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = theme.textSecondary)
+                    }
+                }
+
+                if (selectedApps.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(selectedApps, key = { it.packageName }) { shortcut ->
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(theme.primary.copy(alpha = 0.14f))
+                                    .border(1.dp, theme.primary.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        selectedApps = selectedApps.filterNot { it.packageName == shortcut.packageName }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = shortcut.appName.ifBlank { shortcut.packageName },
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = theme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Remove ${shortcut.appName}",
+                                    tint = theme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Search bar
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search installed apps...", fontSize = 13.sp, color = theme.textSecondary.copy(alpha = 0.7f)) },
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = null, tint = theme.primary, modifier = Modifier.size(18.dp))
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotBlank()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear", tint = theme.textSecondary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(theme.surfaceVariant)
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (filteredApps.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(32.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (installedApps.isEmpty()) "No installed launchable apps found." else "No apps match '$searchQuery'",
+                                    color = theme.textSecondary,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    } else {
+                        items(filteredApps, key = { it.packageName }) { app ->
+                            val isSelected = selectedApps.any { it.packageName == app.packageName }
+                            val appIconBitmap = remember(app.packageName) {
+                                try {
+                                    app.icon?.toBitmap(width = 72, height = 72)?.asImageBitmap()
+                                } catch (_: Exception) {
+                                    null
+                                }
+                            }
+
+                            fun toggleAppSelection() {
+                                if (isSelected) {
+                                    selectedApps = selectedApps.filterNot { it.packageName == app.packageName }
+                                } else if (selectedApps.size >= maxSelection) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Maximum $maxSelection apps allowed in App Drawer",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    selectedApps = selectedApps + com.contextpulse.phase0.model.QuickAppShortcut(
+                                        packageName = app.packageName,
+                                        appName = app.name
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) theme.primary.copy(alpha = 0.12f) else theme.surface)
+                                    .border(
+                                        1.dp,
+                                        if (isSelected) theme.primary.copy(alpha = 0.45f) else theme.border.copy(alpha = 0.5f),
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { toggleAppSelection() }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (appIconBitmap != null) {
+                                        Image(
+                                            bitmap = appIconBitmap,
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(theme.primary.copy(alpha = 0.15f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = app.name.take(1).uppercase(Locale.ROOT),
+                                                color = theme.primary,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 15.sp
+                                            )
+                                        }
+                                    }
+
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = app.name,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = theme.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = app.packageName,
+                                            fontSize = 11.sp,
+                                            color = theme.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                Checkbox(
+                                    checked = isSelected,
+                                    onCheckedChange = { toggleAppSelection() },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = theme.primary,
+                                        checkmarkColor = theme.onPrimary
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = { selectedApps = emptyList() }) {
+                        Text("Clear All", color = theme.textSecondary, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    Button(
+                        onClick = { onConfirm(selectedApps) },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = theme.primary,
+                            contentColor = theme.onPrimary
+                        )
+                    ) {
+                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Apply (${selectedApps.size}/$maxSelection)", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
 

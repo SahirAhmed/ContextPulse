@@ -58,6 +58,7 @@ val CONTEXT_ICONS = listOf(
     Pair("school", Icons.Default.School),
     Pair("bed", Icons.Default.Bed),
     Pair("weekend", Icons.Default.Weekend),
+    Pair("bathroom", Icons.Default.Bathtub),
     Pair("fitness", Icons.Default.FitnessCenter),
     Pair("coffee", Icons.Default.Coffee),
     Pair("books", Icons.Default.MenuBook)
@@ -96,7 +97,7 @@ fun ContextsScreen(
     var newContextName by remember { mutableStateOf("") }
     var selectedIconKey by remember { mutableStateOf("meeting_room") }
     var selectedTemplate by remember { mutableStateOf<ContextTemplate?>(null) }
-    var templateTab by remember { mutableStateOf(0) } // 0: Templates, 1: Blank
+    var templateTab by remember { mutableStateOf(0) } // 0: Blank Context, 1: From Template
 
     var contextToSaveAsTemplate by remember { mutableStateOf<ContextItem?>(null) }
     var templateSaveName by remember { mutableStateOf("") }
@@ -274,7 +275,7 @@ fun ContextsScreen(
                         color = theme.textPrimary
                     )
 
-                    // Tab selector: Template vs Blank
+                    // Tab selector: Blank Context (default 0) vs From Template (1)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -289,6 +290,28 @@ fun ContextsScreen(
                                 .background(if (templateTab == 0) theme.primary else Color.Transparent)
                                 .clickable {
                                     templateTab = 0
+                                    selectedTemplate = null
+                                    newContextName = ""
+                                    selectedIconKey = "meeting_room"
+                                }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Blank Context",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (templateTab == 0) theme.onPrimary else theme.textSecondary
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (templateTab == 1) theme.primary else Color.Transparent)
+                                .clickable {
+                                    templateTab = 1
                                     if (selectedTemplate == null) {
                                         selectedTemplate = allTemplates.firstOrNull()
                                     }
@@ -304,34 +327,12 @@ fun ContextsScreen(
                                 text = "From Template",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (templateTab == 0) theme.onPrimary else theme.textSecondary
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (templateTab == 1) theme.primary else Color.Transparent)
-                                .clickable {
-                                    templateTab = 1
-                                    selectedTemplate = null
-                                    newContextName = ""
-                                    selectedIconKey = "meeting_room"
-                                }
-                                .padding(vertical = 7.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Blank Context",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
                                 color = if (templateTab == 1) theme.onPrimary else theme.textSecondary
                             )
                         }
                     }
 
-                    if (templateTab == 0) {
+                    if (templateTab == 1) {
                         Text(
                             text = "Choose a starting point with pre-configured modes and settings:",
                             fontSize = 12.sp,
@@ -339,17 +340,17 @@ fun ContextsScreen(
                             modifier = Modifier.align(Alignment.Start)
                         )
 
-                        // Template selection row
+                        // Template selection row with full non-truncated subheadings
                         LazyRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp)
                         ) {
                             items(allTemplates) { t ->
                                 val isSel = selectedTemplate?.id == t.id
                                 Box(
                                     modifier = Modifier
-                                        .width(135.dp)
+                                        .width(210.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(if (isSel) theme.primary.copy(alpha = 0.12f) else theme.background)
                                         .border(
@@ -362,9 +363,9 @@ fun ContextsScreen(
                                             newContextName = t.name
                                             selectedIconKey = t.iconKey
                                         }
-                                        .padding(10.dp)
+                                        .padding(12.dp)
                                 ) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -389,16 +390,15 @@ fun ContextsScreen(
                                         }
                                         Text(
                                             text = t.name,
-                                            fontSize = 13.sp,
+                                            fontSize = 13.5.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = if (isSel) theme.primary else theme.textPrimary
                                         )
                                         Text(
                                             text = t.description,
-                                            fontSize = 10.5.sp,
+                                            fontSize = 11.sp,
                                             color = theme.textSecondary,
-                                            maxLines = 2,
-                                            lineHeight = 13.sp
+                                            lineHeight = 14.5.sp
                                         )
                                     }
                                 }
@@ -422,16 +422,18 @@ fun ContextsScreen(
                         shape = RoundedCornerShape(12.dp)
                     )
 
-                    // Icon selection
-                    Row(
+                    // Icon selection (all icons including Coffee & Bathroom shown cleanly)
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        CONTEXT_ICONS.take(7).forEach { (key, icon) ->
+                        CONTEXT_ICONS.forEach { (key, icon) ->
                             val isSel = selectedIconKey == key
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
                                     .background(if (isSel) theme.primary else theme.background)
                                     .border(1.dp, if (isSel) theme.primary else theme.border, CircleShape)
@@ -440,9 +442,9 @@ fun ContextsScreen(
                             ) {
                                 Icon(
                                     imageVector = icon,
-                                    contentDescription = null,
+                                    contentDescription = key,
                                     tint = if (isSel) theme.onPrimary else theme.textSecondary,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
@@ -461,7 +463,7 @@ fun ContextsScreen(
                                 if (newContextName.isNotBlank() && !isDuplicate) {
                                     val name = newContextName.trim()
                                     showAddDialog = false
-                                    if (templateTab == 0 && selectedTemplate != null) {
+                                    if (templateTab == 1 && selectedTemplate != null) {
                                         roomRepo.createRoomWithProfile(
                                             name = name,
                                             subtitle = "",
@@ -709,10 +711,9 @@ fun ContextsScreen(
                 Button(
                     onClick = {
                         runWithLockProtection {
-                            val allTemplates = ContextTemplateRepository.getAllTemplates(context)
-                            selectedTemplate = allTemplates.firstOrNull()
-                            newContextName = selectedTemplate?.name ?: ""
-                            selectedIconKey = selectedTemplate?.iconKey ?: "meeting_room"
+                            selectedTemplate = null
+                            newContextName = ""
+                            selectedIconKey = "meeting_room"
                             templateTab = 0
                             showAddDialog = true
                         }

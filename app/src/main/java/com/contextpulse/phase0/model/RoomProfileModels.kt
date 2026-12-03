@@ -107,9 +107,125 @@ data class AppUsageBudget(
     }
 }
 
+data class QuickAppShortcut(
+    val packageName: String,
+    val appName: String = ""
+) {
+    fun toJsonObject(): JSONObject = JSONObject().apply {
+        put("packageName", packageName)
+        put("appName", appName)
+    }
+
+    companion object {
+        fun fromJsonObject(obj: JSONObject): QuickAppShortcut = QuickAppShortcut(
+            packageName = obj.optString("packageName", ""),
+            appName = obj.optString("appName", "")
+        )
+    }
+}
+
+data class SmsRecipient(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "",
+    val phoneNumber: String = ""
+) {
+    fun displayLabel(): String {
+        return if (name.isNotBlank()) "$name ($phoneNumber)" else phoneNumber
+    }
+
+    fun toJsonObject(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("phoneNumber", phoneNumber)
+    }
+
+    companion object {
+        fun fromJsonObject(obj: JSONObject): SmsRecipient = SmsRecipient(
+            id = obj.optString("id", UUID.randomUUID().toString()),
+            name = obj.optString("name", ""),
+            phoneNumber = obj.optString("phoneNumber", "")
+        )
+    }
+}
+
+enum class ToggleSettingAction(val label: String) {
+    UNCHANGED("Unchanged"),
+    ON("On"),
+    OFF("Off");
+
+    companion object {
+        fun fromString(raw: String?): ToggleSettingAction {
+            return values().find { it.name.equals(raw, ignoreCase = true) } ?: UNCHANGED
+        }
+    }
+}
+
+enum class RingerVolumeAction(val label: String) {
+    UNCHANGED("Unchanged"),
+    RINGER("Ringer"),
+    VIBRATE("Vibrate"),
+    SILENT("Silent");
+
+    companion object {
+        fun fromString(raw: String?): RingerVolumeAction {
+            return values().find { it.name.equals(raw, ignoreCase = true) } ?: UNCHANGED
+        }
+    }
+}
+
+data class PhoneSettingsConfig(
+    val wifi: ToggleSettingAction = ToggleSettingAction.UNCHANGED,
+    val mobileData: ToggleSettingAction = ToggleSettingAction.UNCHANGED,
+    val ringerVolume: RingerVolumeAction = RingerVolumeAction.UNCHANGED,
+    val nfc: ToggleSettingAction = ToggleSettingAction.UNCHANGED,
+    val orientationLocked: ToggleSettingAction = ToggleSettingAction.UNCHANGED
+) {
+    fun hasAnyConfigured(): Boolean {
+        return wifi != ToggleSettingAction.UNCHANGED ||
+            mobileData != ToggleSettingAction.UNCHANGED ||
+            ringerVolume != RingerVolumeAction.UNCHANGED ||
+            nfc != ToggleSettingAction.UNCHANGED ||
+            orientationLocked != ToggleSettingAction.UNCHANGED
+    }
+
+    fun summaryLabel(): String {
+        val parts = mutableListOf<String>()
+        if (wifi != ToggleSettingAction.UNCHANGED) parts.add("Wi-Fi ${wifi.label}")
+        if (mobileData != ToggleSettingAction.UNCHANGED) parts.add("Data ${mobileData.label}")
+        if (ringerVolume != RingerVolumeAction.UNCHANGED) parts.add(ringerVolume.label)
+        if (nfc != ToggleSettingAction.UNCHANGED) parts.add("NFC ${nfc.label}")
+        if (orientationLocked != ToggleSettingAction.UNCHANGED) {
+            parts.add(if (orientationLocked == ToggleSettingAction.ON) "Rotation Locked" else "Auto-Rotate")
+        }
+        return if (parts.isEmpty()) "No toggles set" else parts.joinToString(", ")
+    }
+
+    fun toJsonObject(): JSONObject = JSONObject().apply {
+        put("wifi", wifi.name)
+        put("mobileData", mobileData.name)
+        put("ringerVolume", ringerVolume.name)
+        put("nfc", nfc.name)
+        put("orientationLocked", orientationLocked.name)
+    }
+
+    companion object {
+        fun fromJsonObject(obj: JSONObject?): PhoneSettingsConfig {
+            if (obj == null) return PhoneSettingsConfig()
+            return PhoneSettingsConfig(
+                wifi = ToggleSettingAction.fromString(obj.optString("wifi")),
+                mobileData = ToggleSettingAction.fromString(obj.optString("mobileData")),
+                ringerVolume = RingerVolumeAction.fromString(obj.optString("ringerVolume")),
+                nfc = ToggleSettingAction.fromString(obj.optString("nfc")),
+                orientationLocked = ToggleSettingAction.fromString(obj.optString("orientationLocked"))
+            )
+        }
+    }
+}
+
 /**
  * An individual Context Mode operating within a space based on time and day.
- * Bundles DND, Brightness, Restricted Apps (outright blocked & budgeted), Eye Comfort, Auto-Launch App, and Sticky Note.
+ * Bundles App Drawer, Auto-Open App, Auto-Send SMS, DND, Eye Comfort, Phone Settings,
+ * Restricted Apps, Brightness, and Sticky Note automations.
  */
 data class ContextTimeframeMode(
     val id: String = UUID.randomUUID().toString(),
@@ -130,13 +246,22 @@ data class ContextTimeframeMode(
     val blockedAppGroupIds: List<String> = emptyList(),
     val eyeComfortEnabled: Boolean = false,
     val eyeComfortIntensity: Int = 50,
+    val phoneSettingsEnabled: Boolean = false,
+    val phoneSettings: PhoneSettingsConfig = PhoneSettingsConfig(),
     val autoLaunchAppEnabled: Boolean = false,
     val autoLaunchPackage: String = "",
     val autoLaunchAppName: String = "",
     val stickyNoteEnabled: Boolean = false,
     val stickyNoteText: String = "",
     val stickyNoteChecklist: List<StickyNoteCheckItem> = emptyList(),
-    val appBudgets: List<AppUsageBudget> = emptyList()
+    val appBudgets: List<AppUsageBudget> = emptyList(),
+    // App Drawer floating overlay (up to 4 apps)
+    val appDrawerEnabled: Boolean = false,
+    val appDrawerApps: List<QuickAppShortcut> = emptyList(),
+    // Auto-Send Text Message on context arrival
+    val autoSmsEnabled: Boolean = false,
+    val autoSmsRecipients: List<SmsRecipient> = emptyList(),
+    val autoSmsMessage: String = ""
 ) {
     // Aliases & convenience properties for compatibility across all screens
     val isAllTime: Boolean get() = isDefault || name.equals("Default", ignoreCase = true)
@@ -241,6 +366,23 @@ data class ContextTimeframeMode(
             val budgetArr = JSONArray()
             appBudgets.forEach { budgetArr.put(it.toJsonObject()) }
             put("appBudgets", budgetArr)
+
+            // App Drawer (up to 4 apps)
+            put("appDrawerEnabled", appDrawerEnabled)
+            val drawerArr = JSONArray()
+            appDrawerApps.take(4).forEach { drawerArr.put(it.toJsonObject()) }
+            put("appDrawerApps", drawerArr)
+
+            // Auto-Send SMS (On Enter)
+            put("autoSmsEnabled", autoSmsEnabled)
+            val smsRecipArr = JSONArray()
+            autoSmsRecipients.forEach { smsRecipArr.put(it.toJsonObject()) }
+            put("autoSmsRecipients", smsRecipArr)
+            put("autoSmsMessage", autoSmsMessage)
+
+            // Phone Settings
+            put("phoneSettingsEnabled", phoneSettingsEnabled)
+            put("phoneSettings", phoneSettings.toJsonObject())
         }
     }
 
@@ -313,6 +455,22 @@ data class ContextTimeframeMode(
                 }
             }
 
+            val drawerAppsList = mutableListOf<QuickAppShortcut>()
+            obj.optJSONArray("appDrawerApps")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { drawerAppsList.add(QuickAppShortcut.fromJsonObject(it)) }
+                }
+            }
+
+            val smsRecipList = mutableListOf<SmsRecipient>()
+            obj.optJSONArray("autoSmsRecipients")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { smsRecipList.add(SmsRecipient.fromJsonObject(it)) }
+                }
+            }
+
+            val parsedPhoneSettings = PhoneSettingsConfig.fromJsonObject(obj.optJSONObject("phoneSettings"))
+
             return ContextTimeframeMode(
                 id = obj.optString("id", UUID.randomUUID().toString()),
                 name = if (rawName == "All Time Standard") "Default" else rawName,
@@ -332,13 +490,20 @@ data class ContextTimeframeMode(
                 blockedAppGroupIds = groupList,
                 eyeComfortEnabled = obj.optBoolean("eyeComfortEnabled", false),
                 eyeComfortIntensity = comfort,
+                phoneSettingsEnabled = obj.optBoolean("phoneSettingsEnabled", false),
+                phoneSettings = parsedPhoneSettings,
                 autoLaunchAppEnabled = obj.optBoolean("autoLaunchAppEnabled", false),
                 autoLaunchPackage = obj.optString("autoLaunchPackage", ""),
                 autoLaunchAppName = obj.optString("autoLaunchAppName", ""),
                 stickyNoteEnabled = obj.optBoolean("stickyNoteEnabled", false),
                 stickyNoteText = obj.optString("stickyNoteText", ""),
                 stickyNoteChecklist = checkList,
-                appBudgets = budgetList
+                appBudgets = budgetList,
+                appDrawerEnabled = obj.optBoolean("appDrawerEnabled", false),
+                appDrawerApps = drawerAppsList.take(4),
+                autoSmsEnabled = obj.optBoolean("autoSmsEnabled", false),
+                autoSmsRecipients = smsRecipList,
+                autoSmsMessage = obj.optString("autoSmsMessage", "")
             )
         }
     }
@@ -451,9 +616,28 @@ data class RoomProfile(
     val modes: List<ContextTimeframeMode> = listOf(
         ContextTimeframeMode(name = "Default", isDefault = true)
     ),
+    // Context-wide When Leaving Context (On-Exit) Actions
+    val exitAutoLaunchAppEnabled: Boolean = false,
+    val exitAutoLaunchPackage: String = "",
+    val exitAutoLaunchAppName: String = "",
+    val exitAutoSmsEnabled: Boolean = false,
+    val exitAutoSmsRecipients: List<SmsRecipient> = emptyList(),
+    val exitAutoSmsMessage: String = "",
+    val exitPhoneSettingsEnabled: Boolean = false,
+    val exitPhoneSettings: PhoneSettingsConfig = PhoneSettingsConfig(),
+    val exitStickyNoteEnabled: Boolean = false,
+    val exitStickyNoteText: String = "",
+    val exitStickyNoteChecklist: List<StickyNoteCheckItem> = emptyList(),
     val autoRestoreOnExit: Boolean = true,
     val customNotes: String = ""
 ) {
+    fun hasAnyExitAction(): Boolean {
+        val hasApp = exitAutoLaunchAppEnabled && exitAutoLaunchPackage.isNotBlank()
+        val hasSms = exitAutoSmsEnabled && exitAutoSmsRecipients.isNotEmpty() && exitAutoSmsMessage.isNotBlank()
+        val hasPhone = exitPhoneSettingsEnabled && exitPhoneSettings.hasAnyConfigured()
+        val hasNote = exitStickyNoteEnabled && (exitStickyNoteText.isNotBlank() || exitStickyNoteChecklist.isNotEmpty())
+        return hasApp || hasSms || hasPhone || hasNote
+    }
     // Normalized list of modes ensuring at least one default mode exists
     fun normalizedModes(): List<ContextTimeframeMode> {
         if (modes.isEmpty()) {
@@ -562,6 +746,27 @@ data class RoomProfile(
             val modesArray = JSONArray()
             normalizedModes().forEach { modesArray.put(it.toJsonObject()) }
             put("modes", modesArray)
+
+            // Context-wide On-Exit Actions
+            put("exitAutoLaunchAppEnabled", exitAutoLaunchAppEnabled)
+            put("exitAutoLaunchPackage", exitAutoLaunchPackage)
+            put("exitAutoLaunchAppName", exitAutoLaunchAppName)
+
+            put("exitAutoSmsEnabled", exitAutoSmsEnabled)
+            val exitSmsRecipArr = JSONArray()
+            exitAutoSmsRecipients.forEach { exitSmsRecipArr.put(it.toJsonObject()) }
+            put("exitAutoSmsRecipients", exitSmsRecipArr)
+            put("exitAutoSmsMessage", exitAutoSmsMessage)
+
+            put("exitPhoneSettingsEnabled", exitPhoneSettingsEnabled)
+            put("exitPhoneSettings", exitPhoneSettings.toJsonObject())
+
+            put("exitStickyNoteEnabled", exitStickyNoteEnabled)
+            put("exitStickyNoteText", exitStickyNoteText)
+            val exitCheckArr = JSONArray()
+            exitStickyNoteChecklist.forEach { exitCheckArr.put(it.toJsonObject()) }
+            put("exitStickyNoteChecklist", exitCheckArr)
+
             put("autoRestoreOnExit", autoRestoreOnExit)
             put("customNotes", customNotes)
         }
@@ -710,6 +915,67 @@ data class RoomProfile(
                 )
             }
 
+            val exitSmsRecipList = mutableListOf<SmsRecipient>()
+            obj.optJSONArray("exitAutoSmsRecipients")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { exitSmsRecipList.add(SmsRecipient.fromJsonObject(it)) }
+                }
+            }
+
+            val exitCheckList = mutableListOf<StickyNoteCheckItem>()
+            obj.optJSONArray("exitStickyNoteChecklist")?.let { cArr ->
+                for (i in 0 until cArr.length()) {
+                    val itemObj = cArr.optJSONObject(i)
+                    if (itemObj != null) {
+                        exitCheckList.add(StickyNoteCheckItem.fromJsonObject(itemObj))
+                    } else {
+                        val str = cArr.optString(i, "")
+                        if (str.isNotBlank()) exitCheckList.add(StickyNoteCheckItem(text = str))
+                    }
+                }
+            }
+
+            // Backward-compatible migration: if top-level exit actions aren't set yet, inspect legacy mode JSONs
+            var exitAutoAppEn = obj.optBoolean("exitAutoLaunchAppEnabled", false)
+            var exitAutoAppPkg = obj.optString("exitAutoLaunchPackage", "")
+            var exitAutoAppName = obj.optString("exitAutoLaunchAppName", "")
+            var exitSmsEn = obj.optBoolean("exitAutoSmsEnabled", false)
+            var exitSmsMsg = obj.optString("exitAutoSmsMessage", "")
+            var exitNoteEn = obj.optBoolean("exitStickyNoteEnabled", false)
+            var exitNoteTxt = obj.optString("exitStickyNoteText", "")
+            if (!obj.has("exitAutoLaunchAppEnabled") && !obj.has("exitAutoSmsEnabled") && !obj.has("exitStickyNoteEnabled")) {
+                obj.optJSONArray("modes")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val mObj = arr.optJSONObject(i) ?: continue
+                        if (!exitAutoAppEn && mObj.optBoolean("exitAutoLaunchAppEnabled", false)) {
+                            exitAutoAppEn = true
+                            exitAutoAppPkg = mObj.optString("exitAutoLaunchPackage", "")
+                            exitAutoAppName = mObj.optString("exitAutoLaunchAppName", "")
+                        }
+                        if (!exitSmsEn && mObj.optBoolean("exitAutoSmsEnabled", false)) {
+                            exitSmsEn = true
+                            exitSmsMsg = mObj.optString("exitAutoSmsMessage", "")
+                            mObj.optJSONArray("exitAutoSmsRecipients")?.let { rArr ->
+                                for (j in 0 until rArr.length()) {
+                                    rArr.optJSONObject(j)?.let { exitSmsRecipList.add(SmsRecipient.fromJsonObject(it)) }
+                                }
+                            }
+                        }
+                        if (!exitNoteEn && mObj.optBoolean("exitStickyNoteEnabled", false)) {
+                            exitNoteEn = true
+                            exitNoteTxt = mObj.optString("exitStickyNoteText", "")
+                            mObj.optJSONArray("exitStickyNoteChecklist")?.let { cArr ->
+                                for (j in 0 until cArr.length()) {
+                                    cArr.optJSONObject(j)?.let { exitCheckList.add(StickyNoteCheckItem.fromJsonObject(it)) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val parsedExitPhoneSettings = PhoneSettingsConfig.fromJsonObject(obj.optJSONObject("exitPhoneSettings"))
+
             return RoomProfile(
                 spaceName = space,
                 dndEnabled = obj.optBoolean("dndEnabled", false),
@@ -720,6 +986,17 @@ data class RoomProfile(
                 eyeComfortEnabled = obj.optBoolean("eyeComfortEnabled", false),
                 eyeComfortIntensity = obj.optInt("eyeComfortIntensity", 50),
                 modes = sortModesChronologically(modesList),
+                exitAutoLaunchAppEnabled = exitAutoAppEn,
+                exitAutoLaunchPackage = exitAutoAppPkg,
+                exitAutoLaunchAppName = exitAutoAppName,
+                exitAutoSmsEnabled = exitSmsEn,
+                exitAutoSmsRecipients = exitSmsRecipList,
+                exitAutoSmsMessage = exitSmsMsg,
+                exitPhoneSettingsEnabled = obj.optBoolean("exitPhoneSettingsEnabled", false),
+                exitPhoneSettings = parsedExitPhoneSettings,
+                exitStickyNoteEnabled = exitNoteEn,
+                exitStickyNoteText = exitNoteTxt,
+                exitStickyNoteChecklist = exitCheckList,
                 autoRestoreOnExit = obj.optBoolean("autoRestoreOnExit", true),
                 customNotes = obj.optString("customNotes", "")
             ).syncFromModes()

@@ -182,6 +182,11 @@ class Phase0BleService : Service() {
     private var currentActiveModeId: String? = null
     private var isInitialServiceLaunch = true
 
+    // BLE Exit Grace Timer tracking (prevents premature deactivation on signal jitter)
+    private var exitGraceJob: Job? = null
+    private var exitGraceRoomId: String? = null
+    private val seenSessionBeaconRoomIds = ConcurrentHashMap.newKeySet<String>()
+
     // Bluetooth State Receiver
     private val bluetoothReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -657,20 +662,30 @@ class Phase0BleService : Service() {
 
         // ONLY registered room beacons with valid roomId are eligible for active room winner selection
         if (matchingRoom != null && matchingRoom.roomId.isNotBlank()) {
+            seenSessionBeaconRoomIds.add(matchingRoom.roomId)
             registeredRoomsMap[mac] = finalInfo
             val activeRoomsList = registeredRoomsMap.values.toList().sortedByDescending { it.smoothedRssi }
             _registeredRoomBeacons.value = activeRoomsList
 
-            // Arbitrate among REGISTERED room beacons only using smoothed RSSI & hysteresis
-            val winner = rssiFilter.arbitrateWinningBeacon(activeRoomsList)
-            if (_activeRoomBeacon.value?.macAddress != winner?.macAddress) {
-                log("Room context changed -> Active: ${winner?.assignedRoomName ?: winner?.name ?: "None"} (${winner?.macAddress}) [${winner?.smoothedRssi?.toInt()} dBm]")
-                _activeRoomBeacon.value = winner
+            val roomRepo = RoomProfileRepository.getInstance(applicationContext)
+            val currentActiveRoomId = roomRepo.activeRoomId.value
+            val inRangeRooms = filterBeaconsByThresholds(
+                beacons = activeRoomsList,
+                beaconRepo = beaconRepo,
+                currentActiveRoomId = currentActiveRoomId
+            )
 
-                // BRIDGE TO CONTEXT LAYER: If winning beacon changed, trigger context activation via stable roomId
-                if (winner != null) {
+            // Arbitrate among in-range REGISTERED room beacons using smoothed RSSI & hysteresis
+            val winner = rssiFilter.arbitrateWinningBeacon(inRangeRooms)
+            if (winner != null) {
+                if (exitGraceRoomId != null) {
+                    cancelBleExitGrace("Beacon signal healthy for '${winner.assignedRoomName ?: winner.name}'")
+                }
+                if (_activeRoomBeacon.value?.macAddress != winner.macAddress) {
+                    log("Room context changed -> Active: ${winner.assignedRoomName ?: winner.name} (${winner.macAddress}) [${winner.smoothedRssi.toInt()} dBm]")
+                    _activeRoomBeacon.value = winner
+
                     val targetRoomId = winner.assignedRoomId
-                    val roomRepo = RoomProfileRepository.getInstance(applicationContext)
                     val targetRoom = if (!targetRoomId.isNullOrBlank()) {
                         roomRepo.rooms.value.find { it.id == targetRoomId }
                             ?: roomRepo.rooms.value.find { it.name.equals(winner.assignedRoomName, ignoreCase = true) }
@@ -683,13 +698,122 @@ class Phase0BleService : Service() {
                             context = applicationContext,
                             roomId = targetRoom.id,
                             triggerSource = TriggerSource.BLE_BEACON,
-                            reason = "Arrived at beacon: ${winner.assignedRoomName ?: winner.name}"
+                            reason = "Arrived in range of BLE beacon (${winner.assignedRoomName ?: winner.name})"
+                        )
+                    }
+                } else {
+                    _activeRoomBeacon.value = winner
+                }
+            } else {
+                _activeRoomBeacon.value = null
+                val activeRoom = roomRepo.activeRoom.value
+                if (activeRoom != null && shouldAutoDeactivateRoomOnBleExit(activeRoom.id)) {
+                    val hasAnyInRangeForActive = inRangeRooms.any { it.assignedRoomId == activeRoom.id }
+                    if (!hasAnyInRangeForActive && matchingRoom.roomId == activeRoom.id) {
+                        val exitThreshold = registeredTrigger?.exitRssiThreshold ?: -85
+                        scheduleBleExitGrace(
+                            targetRoomId = activeRoom.id,
+                            targetRoomName = activeRoom.name,
+                            reason = "Left BLE beacon range (${smoothed.toInt()} dBm below exit threshold $exitThreshold dBm)",
+                            delayMs = 12_000L
                         )
                     }
                 }
-            } else {
-                _activeRoomBeacon.value = winner
             }
+        }
+    }
+
+    private fun findRegisteredTriggerForInfo(
+        beaconRepo: BeaconRepository,
+        info: BleBeaconInfo
+    ): com.contextpulse.phase0.model.RegisteredBeacon? {
+        return beaconRepo.beacons.value.find { trig ->
+            trig.type == com.contextpulse.phase0.model.TriggerType.BLE_BEACON &&
+                (trig.macAddress.equals(info.macAddress, ignoreCase = true) ||
+                    (info.uuid != null && info.major != null && info.minor != null &&
+                        trig.matchesIBeaconIdentity(info.uuid, info.major, info.minor)))
+        }
+    }
+
+    private fun filterBeaconsByThresholds(
+        beacons: List<BleBeaconInfo>,
+        beaconRepo: BeaconRepository,
+        currentActiveRoomId: String?
+    ): List<BleBeaconInfo> {
+        return beacons.filter { info ->
+            val trig = findRegisteredTriggerForInfo(beaconRepo, info)
+            if (trig == null) {
+                true
+            } else {
+                val threshold = if (currentActiveRoomId != null && info.assignedRoomId == currentActiveRoomId) {
+                    trig.exitRssiThreshold
+                } else {
+                    trig.enterRssiThreshold
+                }
+                info.smoothedRssi >= threshold
+            }
+        }
+    }
+
+    private fun shouldAutoDeactivateRoomOnBleExit(roomId: String): Boolean {
+        val lastSource = ProfileActivationHelper.getLastActivationSource(applicationContext, roomId)
+        return lastSource == TriggerSource.BLE_BEACON || seenSessionBeaconRoomIds.contains(roomId)
+    }
+
+    private fun cancelBleExitGrace(reason: String) {
+        if (exitGraceJob != null) {
+            exitGraceJob?.cancel()
+            exitGraceJob = null
+            exitGraceRoomId = null
+            log("Cancelled BLE exit grace timer: $reason")
+        }
+    }
+
+    private fun scheduleBleExitGrace(
+        targetRoomId: String,
+        targetRoomName: String,
+        reason: String,
+        delayMs: Long
+    ) {
+        if (exitGraceRoomId == targetRoomId && exitGraceJob?.isActive == true) {
+            return
+        }
+        exitGraceJob?.cancel()
+        exitGraceRoomId = targetRoomId
+        log("Starting ${delayMs / 1000}s BLE exit grace timer for '$targetRoomName' ($reason)")
+
+        exitGraceJob = serviceScope.launch {
+            delay(delayMs)
+            val roomRepo = RoomProfileRepository.getInstance(applicationContext)
+            val beaconRepo = BeaconRepository.getInstance(applicationContext)
+            val currentRoom = roomRepo.activeRoom.value
+
+            if (currentRoom == null || currentRoom.id != targetRoomId) {
+                exitGraceRoomId = null
+                return@launch
+            }
+
+            // Re-verify no beacon belonging to this context came back in range during the grace window
+            val stillInRange = registeredRoomsMap.values.any { info ->
+                if (info.assignedRoomId != targetRoomId) return@any false
+                val exitThresh = findRegisteredTriggerForInfo(beaconRepo, info)?.exitRssiThreshold ?: -85
+                info.smoothedRssi >= exitThresh
+            }
+
+            if (stillInRange) {
+                log("BLE exit aborted for '$targetRoomName': beacon signal returned during grace period.")
+                exitGraceRoomId = null
+                return@launch
+            }
+
+            seenSessionBeaconRoomIds.remove(targetRoomId)
+            exitGraceRoomId = null
+            log("BLE exit grace timer confirmed departure from '$targetRoomName'. Restoring baseline.")
+            ProfileActivationHelper.deactivateToBaseline(
+                context = applicationContext,
+                triggerSource = TriggerSource.BLE_BEACON,
+                reason = "$reason (after ${delayMs / 1000}s signal grace timer)"
+            )
         }
     }
 
@@ -721,9 +845,35 @@ class Phase0BleService : Service() {
                     _registeredRoomBeacons.value = updatedRooms
 
                     if (roomLost || _activeRoomBeacon.value?.macAddress in purgedMacs) {
-                        val newWinner = rssiFilter.arbitrateWinningBeacon(updatedRooms, nowMono)
+                        val roomRepo = RoomProfileRepository.getInstance(applicationContext)
+                        val beaconRepo = BeaconRepository.getInstance(applicationContext)
+                        val activeRoom = roomRepo.activeRoom.value
+                        val inRangeRooms = filterBeaconsByThresholds(updatedRooms, beaconRepo, activeRoom?.id)
+                        val newWinner = rssiFilter.arbitrateWinningBeacon(inRangeRooms, nowMono)
                         log("Room context updated after signal disappearance -> ${newWinner?.assignedRoomName ?: "No Active Room"}")
                         _activeRoomBeacon.value = newWinner
+
+                        if (newWinner != null) {
+                            if (newWinner.assignedRoomId == exitGraceRoomId) {
+                                cancelBleExitGrace("Fallback beacon available: ${newWinner.assignedRoomName}")
+                            }
+                            val fallbackId = newWinner.assignedRoomId
+                            if (!fallbackId.isNullOrBlank() && fallbackId != activeRoom?.id) {
+                                ProfileActivationHelper.activateProfile(
+                                    context = applicationContext,
+                                    roomId = fallbackId,
+                                    triggerSource = TriggerSource.BLE_BEACON,
+                                    reason = "Switched to nearby BLE beacon (${newWinner.assignedRoomName ?: newWinner.name})"
+                                )
+                            }
+                        } else if (activeRoom != null && shouldAutoDeactivateRoomOnBleExit(activeRoom.id)) {
+                            scheduleBleExitGrace(
+                                targetRoomId = activeRoom.id,
+                                targetRoomName = activeRoom.name,
+                                reason = "Left BLE beacon range (signal lost)",
+                                delayMs = 6_000L
+                            )
+                        }
                     }
                 }
             }

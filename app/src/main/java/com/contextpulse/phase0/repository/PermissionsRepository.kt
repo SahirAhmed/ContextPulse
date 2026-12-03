@@ -29,7 +29,8 @@ data class PermissionsState(
     val batteryOptimizationIgnored: Boolean = false,
     val usageStatsEnabled: Boolean = false,
     val overlayEnabled: Boolean = false,
-    val accessibilityEnabled: Boolean = false
+    val accessibilityEnabled: Boolean = false,
+    val smsEnabled: Boolean = false
 ) {
     val enabledCount: Int
         get() = listOf(
@@ -41,10 +42,11 @@ data class PermissionsState(
             writeSettingsEnabled,
             batteryOptimizationIgnored,
             usageStatsEnabled,
-            overlayEnabled
+            overlayEnabled,
+            smsEnabled
         ).count { it }
 
-    val totalCount: Int = 9
+    val totalCount: Int = 10
 }
 
 class PermissionsRepository(private val context: Context) {
@@ -63,7 +65,8 @@ class PermissionsRepository(private val context: Context) {
             batteryOptimizationIgnored = isBatteryOptimizationIgnored(),
             usageStatsEnabled = isUsageStatsGranted(),
             overlayEnabled = isOverlayPermissionGranted(),
-            accessibilityEnabled = isAccessibilityServiceEnabled()
+            accessibilityEnabled = isAccessibilityServiceEnabled(),
+            smsEnabled = isSmsPermissionGranted()
         )
     }
 
@@ -168,6 +171,13 @@ class PermissionsRepository(private val context: Context) {
         } catch (_: Exception) {
             false
         }
+    }
+
+    fun isSmsPermissionGranted(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.SEND_SMS
+        ) == PackageManager.PERMISSION_GRANTED
     }
 
     // Navigation Intent Helpers to take user directly to the relevant Android Settings screens
@@ -299,6 +309,13 @@ class PermissionsRepository(private val context: Context) {
                 description = "Feature Enabled: Allows ContextPulse to read physical NFC tags when tapped so your device immediately switches to the linked Context.",
                 isGranted = isNfcReady(),
                 actionType = PermissionActionType.RUNTIME_BLE_AND_NOTIFICATIONS
+            ),
+            CapabilityItem(
+                id = "cap_sms",
+                title = "Send SMS Text Messages",
+                description = "Feature Enabled: Allows Auto-Send Text Message mode rules to notify selected contacts automatically when entering or leaving a Context.",
+                isGranted = isSmsPermissionGranted(),
+                actionType = PermissionActionType.RUNTIME_SMS
             )
         )
     }

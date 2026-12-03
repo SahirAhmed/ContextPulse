@@ -1,8 +1,14 @@
 package com.contextpulse.phase0.ui.screens
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.provider.ContactsContract
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -22,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -42,14 +49,20 @@ import androidx.compose.ui.window.DialogProperties
 import com.contextpulse.phase0.model.AppUsageBudget
 import com.contextpulse.phase0.model.ContextItem
 import com.contextpulse.phase0.model.ContextTimeframeMode
+import com.contextpulse.phase0.model.PhoneSettingsConfig
+import com.contextpulse.phase0.model.QuickAppShortcut
+import com.contextpulse.phase0.model.RingerVolumeAction
+import com.contextpulse.phase0.model.SmsRecipient
 import com.contextpulse.phase0.model.StickyNoteCheckItem
 import com.contextpulse.phase0.model.RoomProfile
+import com.contextpulse.phase0.model.ToggleSettingAction
 import com.contextpulse.phase0.model.computeDefaultUncoveredSummary
 import com.contextpulse.phase0.model.sortModesChronologically
 import com.contextpulse.phase0.repository.RoomProfileRepository
 import com.contextpulse.phase0.system.ActiveConfigSnapshotManager
 import com.contextpulse.phase0.system.ProfileActivationHelper
 import com.contextpulse.phase0.system.SystemControllers
+import com.contextpulse.phase0.ui.components.AppDrawerPickerDialog
 import com.contextpulse.phase0.ui.components.AppSelectorDialog
 import com.contextpulse.phase0.ui.components.SingleAppSelectorDialog
 import com.contextpulse.phase0.ui.components.DND_MODES
@@ -120,6 +133,20 @@ fun EditContextScreen(
         }
     }
 
+    // Context-wide When Leaving Context (On Exit) state
+    var exitAutoLaunchAppEnabled by remember { mutableStateOf(contextItem.profile.exitAutoLaunchAppEnabled) }
+    var exitAutoLaunchPackage by remember { mutableStateOf(contextItem.profile.exitAutoLaunchPackage) }
+    var exitAutoLaunchAppName by remember { mutableStateOf(contextItem.profile.exitAutoLaunchAppName) }
+    var exitAutoSmsEnabled by remember { mutableStateOf(contextItem.profile.exitAutoSmsEnabled) }
+    var exitAutoSmsRecipients by remember { mutableStateOf(contextItem.profile.exitAutoSmsRecipients) }
+    var exitAutoSmsMessage by remember { mutableStateOf(contextItem.profile.exitAutoSmsMessage) }
+    var exitPhoneSettingsEnabled by remember { mutableStateOf(contextItem.profile.exitPhoneSettingsEnabled) }
+    var exitPhoneSettings by remember { mutableStateOf(contextItem.profile.exitPhoneSettings) }
+    var exitStickyNoteEnabled by remember { mutableStateOf(contextItem.profile.exitStickyNoteEnabled) }
+    var exitStickyNoteText by remember { mutableStateOf(contextItem.profile.exitStickyNoteText) }
+    var exitStickyNoteChecklist by remember { mutableStateOf(contextItem.profile.exitStickyNoteChecklist) }
+    var showConfigureExitDialog by remember { mutableStateOf(false) }
+
     var editingModeIdForConfig by remember { mutableStateOf<String?>(null) }
     var showAddModeDialog by remember { mutableStateOf(false) }
     var newModeName by remember { mutableStateOf("") }
@@ -139,6 +166,39 @@ fun EditContextScreen(
 
     val isDuplicateName = remember(contextName) {
         contextName.isNotBlank() && roomRepo.isDuplicateName(contextName, excludeId = contextItem.id)
+    }
+
+    // Context-level On-Exit Configuration Dialog
+    if (showConfigureExitDialog) {
+        ConfigureExitActionsDialog(
+            contextName = contextName.ifBlank { contextItem.name },
+            initialExitAutoLaunchEnabled = exitAutoLaunchAppEnabled,
+            initialExitAutoLaunchPackage = exitAutoLaunchPackage,
+            initialExitAutoLaunchAppName = exitAutoLaunchAppName,
+            initialExitAutoSmsEnabled = exitAutoSmsEnabled,
+            initialExitAutoSmsRecipients = exitAutoSmsRecipients,
+            initialExitAutoSmsMessage = exitAutoSmsMessage,
+            initialExitPhoneSettingsEnabled = exitPhoneSettingsEnabled,
+            initialExitPhoneSettings = exitPhoneSettings,
+            initialExitStickyNoteEnabled = exitStickyNoteEnabled,
+            initialExitStickyNoteText = exitStickyNoteText,
+            initialExitStickyNoteChecklist = exitStickyNoteChecklist,
+            onSave = { autoAppEn, autoAppPkg, autoAppName, smsEn, smsRecip, smsMsg, phoneEn, phoneCfg, stickyEn, stickyTxt, stickyChecks ->
+                exitAutoLaunchAppEnabled = autoAppEn
+                exitAutoLaunchPackage = autoAppPkg
+                exitAutoLaunchAppName = autoAppName
+                exitAutoSmsEnabled = smsEn
+                exitAutoSmsRecipients = smsRecip
+                exitAutoSmsMessage = smsMsg
+                exitPhoneSettingsEnabled = phoneEn
+                exitPhoneSettings = phoneCfg
+                exitStickyNoteEnabled = stickyEn
+                exitStickyNoteText = stickyTxt
+                exitStickyNoteChecklist = stickyChecks
+                showConfigureExitDialog = false
+            },
+            onDismiss = { showConfigureExitDialog = false }
+        )
     }
 
     // Focused Mode Configuration Dialog
@@ -505,11 +565,12 @@ fun EditContextScreen(
                             }
                         }
 
-                        // Icon selection grid
-                        Row(
+                        // Icon selection grid wrapping cleanly across orientations
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             CONTEXT_ICONS.forEach { (key, vector) ->
                                 val isSelected = contextIconKey == key
@@ -833,7 +894,7 @@ fun EditContextScreen(
                                 }
                             }
 
-                            // Bullet Points: Configurations in this mode
+                            // Bullet Points: Configurations in this mode (strictly alphabetical)
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -850,7 +911,22 @@ fun EditContextScreen(
                                     letterSpacing = 0.5.sp
                                 )
 
-                                // 1. Auto-Open App
+                                // 1. App Drawer
+                                val appDrawerSummary = if (mode.appDrawerEnabled && mode.appDrawerApps.isNotEmpty()) {
+                                    "${mode.appDrawerApps.size}/4 app${if (mode.appDrawerApps.size == 1) "" else "s"}"
+                                } else if (mode.appDrawerEnabled) {
+                                    "No apps selected"
+                                } else {
+                                    "Disabled"
+                                }
+                                ModeConfigBullet(
+                                    icon = Icons.Default.ViewModule,
+                                    label = "App Drawer",
+                                    value = appDrawerSummary,
+                                    isActive = mode.appDrawerEnabled && mode.appDrawerApps.isNotEmpty()
+                                )
+
+                                // 2. Auto-Open App
                                 val appOpenDisplay = if (mode.autoLaunchAppEnabled && mode.autoLaunchAppName.isNotBlank()) {
                                     mode.autoLaunchAppName
                                 } else if (mode.autoLaunchAppEnabled && mode.autoLaunchPackage.isNotBlank()) {
@@ -865,7 +941,22 @@ fun EditContextScreen(
                                     isActive = mode.autoLaunchAppEnabled && mode.autoLaunchPackage.isNotBlank()
                                 )
 
-                                // 2. Do Not Disturb
+                                // 3. Auto-Send Text Message
+                                val autoSmsSummary = if (mode.autoSmsEnabled && mode.autoSmsRecipients.isNotEmpty() && mode.autoSmsMessage.isNotBlank()) {
+                                    "${mode.autoSmsRecipients.size} recipient${if (mode.autoSmsRecipients.size == 1) "" else "s"}"
+                                } else if (mode.autoSmsEnabled) {
+                                    "Incomplete"
+                                } else {
+                                    "Disabled"
+                                }
+                                ModeConfigBullet(
+                                    icon = Icons.Default.Sms,
+                                    label = "Auto-Send Text Message",
+                                    value = autoSmsSummary,
+                                    isActive = mode.autoSmsEnabled && mode.autoSmsRecipients.isNotEmpty() && mode.autoSmsMessage.isNotBlank()
+                                )
+
+                                // 4. Do Not Disturb
                                 ModeConfigBullet(
                                     icon = Icons.Default.DoNotDisturb,
                                     label = "Do Not Disturb",
@@ -873,7 +964,7 @@ fun EditContextScreen(
                                     isActive = mode.dndEnabled
                                 )
 
-                                // 3. Eye Comfort
+                                // 5. Eye Comfort
                                 ModeConfigBullet(
                                     icon = Icons.Default.NightlightRound,
                                     label = "Eye Comfort",
@@ -881,7 +972,22 @@ fun EditContextScreen(
                                     isActive = mode.eyeComfortEnabled
                                 )
 
-                                // 4. Restricted Apps
+                                // 6. Phone Settings
+                                val phoneSummary = if (mode.phoneSettingsEnabled && mode.phoneSettings.hasAnyConfigured()) {
+                                    mode.phoneSettings.summaryLabel()
+                                } else if (mode.phoneSettingsEnabled) {
+                                    "No toggles selected"
+                                } else {
+                                    "Disabled"
+                                }
+                                ModeConfigBullet(
+                                    icon = Icons.Default.PhonelinkSetup,
+                                    label = "Phone Settings",
+                                    value = phoneSummary,
+                                    isActive = mode.phoneSettingsEnabled && mode.phoneSettings.hasAnyConfigured()
+                                )
+
+                                // 7. Restricted Apps
                                 val blockedCount = mode.outrightBlockedCount
                                 val budgetCount = mode.budgetedAppsCount
                                 val totalRestricted = mode.totalRestrictedCount
@@ -900,7 +1006,7 @@ fun EditContextScreen(
                                     isActive = mode.appRestrictionsEnabled && totalRestricted > 0
                                 )
 
-                                // 5. Screen Brightness
+                                // 8. Screen Brightness
                                 ModeConfigBullet(
                                     icon = Icons.Default.BrightnessMedium,
                                     label = "Screen Brightness",
@@ -908,7 +1014,7 @@ fun EditContextScreen(
                                     isActive = mode.brightnessEnabled
                                 )
 
-                                // 6. Sticky Note
+                                // 9. Sticky Note
                                 val stickySummary = if (!mode.stickyNoteEnabled) {
                                     "Disabled"
                                 } else if (mode.stickyNoteChecklist.isNotEmpty()) {
@@ -1005,7 +1111,146 @@ fun EditContextScreen(
             }
         }
 
-        // Section 3: Save Changes Action
+        // Section 3: When Leaving Context (On Exit) — Context-Wide Configuration
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = theme.surface),
+                border = BorderStroke(1.dp, theme.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(theme.accent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                                    contentDescription = null,
+                                    tint = theme.accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = "WHEN LEAVING CONTEXT (ON EXIT)",
+                                    color = theme.accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 1.sp
+                                )
+                                Text(
+                                    text = "Applies across the entire context whenever you exit or switch away.",
+                                    color = theme.textSecondary,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.sp
+                                )
+                            }
+                        }
+                    }
+
+                    // Strictly Alphabetical Exit Configuration Summary
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(theme.background)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val exitAppDisplay = if (exitAutoLaunchAppEnabled && exitAutoLaunchPackage.isNotBlank()) {
+                            exitAutoLaunchAppName.ifBlank { exitAutoLaunchPackage }
+                        } else {
+                            "Disabled"
+                        }
+                        ModeConfigBullet(
+                            icon = Icons.Default.RocketLaunch,
+                            label = "Auto-Open App",
+                            value = exitAppDisplay,
+                            isActive = exitAutoLaunchAppEnabled && exitAutoLaunchPackage.isNotBlank()
+                        )
+
+                        val exitSmsDisplay = if (exitAutoSmsEnabled && exitAutoSmsRecipients.isNotEmpty() && exitAutoSmsMessage.isNotBlank()) {
+                            "${exitAutoSmsRecipients.size} contact${if (exitAutoSmsRecipients.size == 1) "" else "s"}"
+                        } else if (exitAutoSmsEnabled) {
+                            "Incomplete"
+                        } else {
+                            "Disabled"
+                        }
+                        ModeConfigBullet(
+                            icon = Icons.Default.Sms,
+                            label = "Auto-Send Text Message",
+                            value = exitSmsDisplay,
+                            isActive = exitAutoSmsEnabled && exitAutoSmsRecipients.isNotEmpty() && exitAutoSmsMessage.isNotBlank()
+                        )
+
+                        val exitPhoneDisplay = if (exitPhoneSettingsEnabled && exitPhoneSettings.hasAnyConfigured()) {
+                            exitPhoneSettings.summaryLabel()
+                        } else if (exitPhoneSettingsEnabled) {
+                            "No toggles selected"
+                        } else {
+                            "Disabled"
+                        }
+                        ModeConfigBullet(
+                            icon = Icons.Default.PhonelinkSetup,
+                            label = "Phone Settings",
+                            value = exitPhoneDisplay,
+                            isActive = exitPhoneSettingsEnabled && exitPhoneSettings.hasAnyConfigured()
+                        )
+
+                        val exitStickyDisplay = if (!exitStickyNoteEnabled) {
+                            "Disabled"
+                        } else if (exitStickyNoteChecklist.isNotEmpty()) {
+                            "${exitStickyNoteChecklist.size} checklist item(s)"
+                        } else if (exitStickyNoteText.isNotBlank()) {
+                            "Custom note configured"
+                        } else {
+                            "Enabled"
+                        }
+                        ModeConfigBullet(
+                            icon = Icons.Default.StickyNote2,
+                            label = "Sticky Note",
+                            value = exitStickyDisplay,
+                            isActive = exitStickyNoteEnabled && (exitStickyNoteText.isNotBlank() || exitStickyNoteChecklist.isNotEmpty())
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { showConfigureExitDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = theme.primary),
+                        border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.45f))
+                    ) {
+                        Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Configure On-Exit Actions", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    }
+                }
+            }
+        }
+
+        // Section 4: Save Changes Action
         item {
             Button(
                 onClick = {
@@ -1021,9 +1266,22 @@ fun EditContextScreen(
                     // End preview before saving so settings are restored / persisted properly
                     endActivePreviewIfRunning()
 
-                    // Save modes strictly in chronological order
+                    // Save modes strictly in chronological order + context-wide On-Exit configuration
                     val orderedModes = sortModesChronologically(modes.toList())
-                    val updatedProfile = contextItem.profile.copy(modes = orderedModes)
+                    val updatedProfile = contextItem.profile.copy(
+                        modes = orderedModes,
+                        exitAutoLaunchAppEnabled = exitAutoLaunchAppEnabled,
+                        exitAutoLaunchPackage = if (exitAutoLaunchAppEnabled) exitAutoLaunchPackage else "",
+                        exitAutoLaunchAppName = if (exitAutoLaunchAppEnabled) exitAutoLaunchAppName else "",
+                        exitAutoSmsEnabled = exitAutoSmsEnabled,
+                        exitAutoSmsRecipients = if (exitAutoSmsEnabled) exitAutoSmsRecipients else emptyList(),
+                        exitAutoSmsMessage = if (exitAutoSmsEnabled) exitAutoSmsMessage else "",
+                        exitPhoneSettingsEnabled = exitPhoneSettingsEnabled,
+                        exitPhoneSettings = if (exitPhoneSettingsEnabled) exitPhoneSettings else PhoneSettingsConfig(),
+                        exitStickyNoteEnabled = exitStickyNoteEnabled,
+                        exitStickyNoteText = if (exitStickyNoteEnabled) exitStickyNoteText else "",
+                        exitStickyNoteChecklist = if (exitStickyNoteEnabled) exitStickyNoteChecklist else emptyList()
+                    )
                     onSave(contextName.trim(), contextSubtitle.trim(), contextIconKey, updatedProfile)
                     Toast.makeText(context, "Context profile saved successfully", Toast.LENGTH_SHORT).show()
                     onBack()
@@ -1160,6 +1418,23 @@ fun ConfigureModeDialog(
     var showRestrictedAppsDialog by remember { mutableStateOf(false) }
     var showSingleAppPicker by remember { mutableStateOf(false) }
 
+    var appDrawerEnabled by remember { mutableStateOf(mode.appDrawerEnabled) }
+    var appDrawerApps by remember { mutableStateOf(mode.appDrawerApps) }
+    var showAppDrawerPicker by remember { mutableStateOf(false) }
+
+    var autoSmsEnabled by remember { mutableStateOf(mode.autoSmsEnabled) }
+    var autoSmsRecipients by remember { mutableStateOf(mode.autoSmsRecipients) }
+    var autoSmsMessage by remember { mutableStateOf(mode.autoSmsMessage) }
+
+    var phoneSettingsEnabled by remember { mutableStateOf(mode.phoneSettingsEnabled) }
+    var phoneSettings by remember { mutableStateOf(mode.phoneSettings) }
+
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        permRepo.refreshPermissions()
+    }
+
     if (showRestrictedAppsDialog) {
         val currentEntries = remember(restrictedApps, appBudgets) {
             val res = mutableListOf<com.contextpulse.phase0.model.RestrictedAppEntry>()
@@ -1194,6 +1469,35 @@ fun ConfigureModeDialog(
                 appBudgets = newBudgets
                 blockedAppGroupIds = updatedGroupIds
                 showRestrictedAppsDialog = false
+            }
+        )
+    }
+
+    if (showSingleAppPicker) {
+        SingleAppSelectorDialog(
+            context = context,
+            selectedPackage = autoLaunchPackage,
+            onDismiss = { showSingleAppPicker = false },
+            onSelectApp = { pkg, appName ->
+                autoLaunchPackage = pkg
+                autoLaunchAppName = appName
+                if (pkg.isBlank()) {
+                    autoLaunchAppEnabled = false
+                }
+                showSingleAppPicker = false
+            }
+        )
+    }
+
+    if (showAppDrawerPicker) {
+        AppDrawerPickerDialog(
+            context = context,
+            initialApps = appDrawerApps,
+            maxSelection = 4,
+            onDismiss = { showAppDrawerPicker = false },
+            onConfirm = { selected ->
+                appDrawerApps = selected
+                showAppDrawerPicker = false
             }
         )
     }
@@ -1426,7 +1730,7 @@ fun ConfigureModeDialog(
                         }
                     }
 
-                    // Section: Automations
+                    // Section: Automations (Strictly Alphabetical)
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = theme.background),
@@ -1442,7 +1746,133 @@ fun ConfigureModeDialog(
                                 letterSpacing = 1.sp
                             )
 
-                            // 1. Auto-Open App
+                            // 1. App Drawer (up to 4 quick-launch apps in floating overlay)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.ViewModule, contentDescription = null, tint = theme.primary, modifier = Modifier.size(18.dp))
+                                        Text("App Drawer", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = theme.textPrimary)
+                                    }
+                                    Switch(
+                                        checked = appDrawerEnabled,
+                                        onCheckedChange = {
+                                            appDrawerEnabled = it
+                                            if (it && appDrawerApps.isEmpty()) {
+                                                showAppDrawerPicker = true
+                                            }
+                                        }
+                                    )
+                                }
+
+                                if (appDrawerEnabled && !permState.overlayEnabled) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0x1AEF4444))
+                                            .border(1.dp, Color(0x44EF4444), RoundedCornerShape(10.dp))
+                                            .padding(10.dp)
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(
+                                                text = "Display Over Other Apps permission is needed to float the expandable App Drawer above other apps.",
+                                                fontSize = 11.5.sp,
+                                                color = Color(0xFFEF4444)
+                                            )
+                                            Button(
+                                                onClick = { permRepo.openOverlaySettings(context) },
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                                                shape = RoundedCornerShape(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Text("Grant Overlay Permission", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (appDrawerEnabled) {
+                                    Text(
+                                        text = "Shows an expandable floating overlay drawer with up to 4 commonly used apps while this mode is active.",
+                                        fontSize = 11.5.sp,
+                                        color = theme.textSecondary,
+                                        lineHeight = 16.sp
+                                    )
+
+                                    if (appDrawerApps.isNotEmpty()) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(theme.surfaceVariant)
+                                                .border(1.dp, theme.border, RoundedCornerShape(10.dp))
+                                                .padding(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            appDrawerApps.forEach { shortcut ->
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = shortcut.appName.ifBlank { shortcut.packageName },
+                                                            fontSize = 12.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = theme.textPrimary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = shortcut.packageName,
+                                                            fontSize = 10.5.sp,
+                                                            color = theme.textSecondary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = {
+                                                            appDrawerApps = appDrawerApps.filterNot { it.packageName == shortcut.packageName }
+                                                        },
+                                                        modifier = Modifier.size(28.dp)
+                                                    ) {
+                                                        Icon(Icons.Default.Close, contentDescription = "Remove", tint = theme.textSecondary, modifier = Modifier.size(15.dp))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = { showAppDrawerPicker = true },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Icon(Icons.Default.ViewModule, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (appDrawerApps.isEmpty()) "Choose Apps (0/4)" else "Manage Drawer Apps (${appDrawerApps.size}/4)",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = theme.border, thickness = 0.8.dp)
+
+                            // 2. Auto-Open App
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1516,9 +1946,69 @@ fun ConfigureModeDialog(
                                 }
                             }
 
-                            Divider(color = theme.border, thickness = 0.8.dp)
+                            HorizontalDivider(color = theme.border, thickness = 0.8.dp)
 
-                            // 2. Do Not Disturb
+                            // 3. Auto-Send Text Message
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.Sms, contentDescription = null, tint = theme.primary, modifier = Modifier.size(18.dp))
+                                        Text("Auto-Send Text Message", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = theme.textPrimary)
+                                    }
+                                    Switch(checked = autoSmsEnabled, onCheckedChange = { autoSmsEnabled = it })
+                                }
+
+                                if (autoSmsEnabled && !permState.smsEnabled) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0x1AEF4444))
+                                            .border(1.dp, Color(0x44EF4444), RoundedCornerShape(10.dp))
+                                            .padding(10.dp)
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(
+                                                text = "SMS Permission is required to automatically send text messages when entering this context.",
+                                                fontSize = 11.5.sp,
+                                                color = Color(0xFFEF4444)
+                                            )
+                                            Button(
+                                                onClick = { smsPermissionLauncher.launch(Manifest.permission.SEND_SMS) },
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                                                shape = RoundedCornerShape(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Text("Grant SMS Permission", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (autoSmsEnabled) {
+                                    SmsAutomationEditor(
+                                        description = "Automatically sends this SMS to all listed recipients upon arriving in this context.",
+                                        recipients = autoSmsRecipients,
+                                        onRecipientsChange = { autoSmsRecipients = it },
+                                        message = autoSmsMessage,
+                                        onMessageChange = { autoSmsMessage = it },
+                                        messagePlaceholder = "e.g., Made it to the office safely!"
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = theme.border, thickness = 0.8.dp)
+
+                            // 4. Do Not Disturb
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1588,7 +2078,7 @@ fun ConfigureModeDialog(
 
                             Divider(color = theme.border, thickness = 0.8.dp)
 
-                            // 3. Eye Comfort
+                            // 5. Eye Comfort
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1617,7 +2107,37 @@ fun ConfigureModeDialog(
 
                             Divider(color = theme.border, thickness = 0.8.dp)
 
-                            // 4. Restricted Apps (Combines Outright Block & Daily Budget Allowance)
+                            // 6. Phone Settings (Wi-Fi, Mobile Data, Volume, NFC, Lock Orientation)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.PhonelinkSetup, contentDescription = null, tint = theme.primary, modifier = Modifier.size(18.dp))
+                                        Text("Phone Settings", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = theme.textPrimary)
+                                    }
+                                    Switch(checked = phoneSettingsEnabled, onCheckedChange = { phoneSettingsEnabled = it })
+                                }
+
+                                if (phoneSettingsEnabled) {
+                                    PhoneSettingsEditor(
+                                        config = phoneSettings,
+                                        onConfigChange = { phoneSettings = it },
+                                        hasWriteSettings = permState.writeSettingsEnabled,
+                                        onRequestWriteSettings = { permRepo.openWriteSettings(context) }
+                                    )
+                                }
+                            }
+
+                            Divider(color = theme.border, thickness = 0.8.dp)
+
+                            // 7. Restricted Apps (Combines Outright Block & Daily Budget Allowance)
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1981,15 +2501,23 @@ fun ConfigureModeDialog(
                                 brightnessPercent = brightnessLevel,
                                 eyeComfortEnabled = eyeComfortEnabled,
                                 eyeComfortIntensity = eyeComfortLevel,
+                                phoneSettingsEnabled = phoneSettingsEnabled,
+                                phoneSettings = if (phoneSettingsEnabled) phoneSettings else PhoneSettingsConfig(),
                                 appRestrictionsEnabled = appRestrictionsEnabled,
                                 blockedApps = restrictedApps,
+                                blockedAppGroupIds = blockedAppGroupIds,
                                 autoLaunchAppEnabled = autoLaunchAppEnabled,
                                 autoLaunchPackage = if (autoLaunchAppEnabled) autoLaunchPackage else "",
                                 autoLaunchAppName = if (autoLaunchAppEnabled) autoLaunchAppName else "",
                                 stickyNoteEnabled = stickyNoteEnabled,
                                 stickyNoteText = if (stickyNoteEnabled) stickyNoteText else "",
                                 stickyNoteChecklist = if (stickyNoteEnabled) stickyNoteChecklist else emptyList(),
-                                appBudgets = appBudgets
+                                appBudgets = appBudgets,
+                                appDrawerEnabled = appDrawerEnabled,
+                                appDrawerApps = if (appDrawerEnabled) appDrawerApps.take(4) else emptyList(),
+                                autoSmsEnabled = autoSmsEnabled,
+                                autoSmsRecipients = if (autoSmsEnabled) autoSmsRecipients else emptyList(),
+                                autoSmsMessage = if (autoSmsEnabled) autoSmsMessage else ""
                             )
                             onSave(updated)
                         },
@@ -2006,3 +2534,888 @@ fun ConfigureModeDialog(
         }
     }
 }
+
+@Composable
+private fun ConfigureExitActionsDialog(
+    contextName: String,
+    initialExitAutoLaunchEnabled: Boolean,
+    initialExitAutoLaunchPackage: String,
+    initialExitAutoLaunchAppName: String,
+    initialExitAutoSmsEnabled: Boolean,
+    initialExitAutoSmsRecipients: List<SmsRecipient>,
+    initialExitAutoSmsMessage: String,
+    initialExitPhoneSettingsEnabled: Boolean,
+    initialExitPhoneSettings: PhoneSettingsConfig,
+    initialExitStickyNoteEnabled: Boolean,
+    initialExitStickyNoteText: String,
+    initialExitStickyNoteChecklist: List<StickyNoteCheckItem>,
+    onSave: (
+        exitAutoAppEnabled: Boolean,
+        exitAutoAppPackage: String,
+        exitAutoAppName: String,
+        exitAutoSmsEnabled: Boolean,
+        exitAutoSmsRecipients: List<SmsRecipient>,
+        exitAutoSmsMessage: String,
+        exitPhoneSettingsEnabled: Boolean,
+        exitPhoneSettings: PhoneSettingsConfig,
+        exitStickyNoteEnabled: Boolean,
+        exitStickyNoteText: String,
+        exitStickyNoteChecklist: List<StickyNoteCheckItem>
+    ) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val theme = LocalContextPulseTheme.current
+    val context = LocalContext.current
+
+    val permRepo = remember { com.contextpulse.phase0.repository.PermissionsRepository.getInstance(context) }
+    val permState by permRepo.state.collectAsState()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                permRepo.refreshPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    var exitAutoLaunchAppEnabled by remember { mutableStateOf(initialExitAutoLaunchEnabled) }
+    var exitAutoLaunchPackage by remember { mutableStateOf(initialExitAutoLaunchPackage) }
+    var exitAutoLaunchAppName by remember { mutableStateOf(initialExitAutoLaunchAppName) }
+    var showExitSingleAppPicker by remember { mutableStateOf(false) }
+
+    var exitAutoSmsEnabled by remember { mutableStateOf(initialExitAutoSmsEnabled) }
+    var exitAutoSmsRecipients by remember { mutableStateOf(initialExitAutoSmsRecipients) }
+    var exitAutoSmsMessage by remember { mutableStateOf(initialExitAutoSmsMessage) }
+
+    var exitPhoneSettingsEnabled by remember { mutableStateOf(initialExitPhoneSettingsEnabled) }
+    var exitPhoneSettings by remember { mutableStateOf(initialExitPhoneSettings) }
+
+    var exitStickyNoteEnabled by remember { mutableStateOf(initialExitStickyNoteEnabled) }
+    var exitStickyNoteText by remember { mutableStateOf(initialExitStickyNoteText) }
+    var exitStickyNoteChecklist by remember { mutableStateOf(initialExitStickyNoteChecklist) }
+    var newExitCheckItemText by remember { mutableStateOf("") }
+
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        permRepo.refreshPermissions()
+    }
+
+    if (showExitSingleAppPicker) {
+        SingleAppSelectorDialog(
+            context = context,
+            selectedPackage = exitAutoLaunchPackage,
+            onDismiss = { showExitSingleAppPicker = false },
+            onSelectApp = { pkg, appName ->
+                exitAutoLaunchPackage = pkg
+                exitAutoLaunchAppName = appName
+                if (pkg.isBlank()) {
+                    exitAutoLaunchAppEnabled = false
+                }
+                showExitSingleAppPicker = false
+            },
+            title = "Select Exit App to Auto-Open",
+            subtitle = "Tap an app to automatically launch when leaving $contextName"
+        )
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = theme.surface,
+            border = BorderStroke(1.dp, theme.border),
+            shadowElevation = 24.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 600.dp)
+                .fillMaxHeight(0.9f)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(20.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(theme.accent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                                contentDescription = null,
+                                tint = theme.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "When Leaving $contextName",
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.textPrimary
+                            )
+                            Text(
+                                text = "Context-wide actions triggered when exiting or switching away",
+                                fontSize = 11.5.sp,
+                                color = theme.textSecondary
+                            )
+                        }
+                    }
+
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = theme.textSecondary)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = theme.background),
+                        border = BorderStroke(1.dp, theme.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Text(
+                                text = "ON-EXIT AUTOMATION ACTIONS",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.accent,
+                                letterSpacing = 1.sp
+                            )
+
+                            // 1. Auto-Open App (On Exit)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.RocketLaunch, contentDescription = null, tint = theme.primary, modifier = Modifier.size(18.dp))
+                                        Text("Auto-Open App", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = theme.textPrimary)
+                                    }
+                                    Switch(
+                                        checked = exitAutoLaunchAppEnabled,
+                                        onCheckedChange = {
+                                            exitAutoLaunchAppEnabled = it
+                                            if (it && exitAutoLaunchPackage.isBlank()) {
+                                                showExitSingleAppPicker = true
+                                            }
+                                        }
+                                    )
+                                }
+
+                                if (exitAutoLaunchAppEnabled) {
+                                    if (exitAutoLaunchPackage.isNotBlank()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(theme.surfaceVariant)
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = exitAutoLaunchAppName.ifBlank { exitAutoLaunchPackage },
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = theme.textPrimary
+                                                )
+                                                Text(
+                                                    text = exitAutoLaunchPackage,
+                                                    fontSize = 11.sp,
+                                                    color = theme.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                TextButton(onClick = { showExitSingleAppPicker = true }) {
+                                                    Text("Change", fontSize = 12.sp, color = theme.primary, fontWeight = FontWeight.Bold)
+                                                }
+                                                IconButton(onClick = {
+                                                    exitAutoLaunchPackage = ""
+                                                    exitAutoLaunchAppName = ""
+                                                }) {
+                                                    Icon(Icons.Default.Close, contentDescription = "Clear", tint = theme.textSecondary, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = { showExitSingleAppPicker = true },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Icon(Icons.Default.RocketLaunch, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Choose Exit App to Auto-Open", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = theme.border, thickness = 0.8.dp)
+
+                            // 2. Auto-Send Text Message (On Exit)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.Sms, contentDescription = null, tint = theme.primary, modifier = Modifier.size(18.dp))
+                                        Text("Auto-Send Text Message", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = theme.textPrimary)
+                                    }
+                                    Switch(checked = exitAutoSmsEnabled, onCheckedChange = { exitAutoSmsEnabled = it })
+                                }
+
+                                if (exitAutoSmsEnabled && !permState.smsEnabled) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0x1AEF4444))
+                                            .border(1.dp, Color(0x44EF4444), RoundedCornerShape(10.dp))
+                                            .padding(10.dp)
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(
+                                                text = "SMS Permission is required to automatically send text messages when leaving this context.",
+                                                fontSize = 11.5.sp,
+                                                color = Color(0xFFEF4444)
+                                            )
+                                            Button(
+                                                onClick = { smsPermissionLauncher.launch(Manifest.permission.SEND_SMS) },
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                                                shape = RoundedCornerShape(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Text("Grant SMS Permission", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (exitAutoSmsEnabled) {
+                                    SmsAutomationEditor(
+                                        description = "Automatically sends this SMS to selected contacts when leaving this context.",
+                                        recipients = exitAutoSmsRecipients,
+                                        onRecipientsChange = { exitAutoSmsRecipients = it },
+                                        message = exitAutoSmsMessage,
+                                        onMessageChange = { exitAutoSmsMessage = it },
+                                        messagePlaceholder = "e.g., Heading home now!"
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = theme.border, thickness = 0.8.dp)
+
+                            // 3. Phone Settings (On Exit)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.PhonelinkSetup, contentDescription = null, tint = theme.primary, modifier = Modifier.size(18.dp))
+                                        Text("Phone Settings", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = theme.textPrimary)
+                                    }
+                                    Switch(checked = exitPhoneSettingsEnabled, onCheckedChange = { exitPhoneSettingsEnabled = it })
+                                }
+
+                                if (exitPhoneSettingsEnabled) {
+                                    PhoneSettingsEditor(
+                                        config = exitPhoneSettings,
+                                        onConfigChange = { exitPhoneSettings = it },
+                                        hasWriteSettings = permState.writeSettingsEnabled,
+                                        onRequestWriteSettings = { permRepo.openWriteSettings(context) }
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = theme.border, thickness = 0.8.dp)
+
+                            // 4. Sticky Note (On Exit)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.StickyNote2, contentDescription = null, tint = theme.primary, modifier = Modifier.size(18.dp))
+                                        Text("Sticky Note", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = theme.textPrimary)
+                                    }
+                                    Switch(
+                                        checked = exitStickyNoteEnabled,
+                                        onCheckedChange = { exitStickyNoteEnabled = it }
+                                    )
+                                }
+
+                                if (exitStickyNoteEnabled) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            text = "Shows an exit reminder pop-up when leaving this context (e.g., grab your keys, lock the door).",
+                                            fontSize = 11.5.sp,
+                                            color = theme.textSecondary,
+                                            lineHeight = 16.sp
+                                        )
+
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(
+                                                text = "Exit Note Content / Text (Optional)",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = theme.textPrimary
+                                            )
+
+                                            OutlinedTextField(
+                                                value = exitStickyNoteText,
+                                                onValueChange = { exitStickyNoteText = it },
+                                                placeholder = { Text("e.g., Don't forget your laptop charger & badge...") },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                minLines = 2,
+                                                maxLines = 6,
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                        }
+
+                                        Text(
+                                            text = "Exit Checklist Tasks (Must check all to dismiss):",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = theme.textPrimary
+                                        )
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedTextField(
+                                                value = newExitCheckItemText,
+                                                onValueChange = { newExitCheckItemText = it },
+                                                placeholder = { Text("Add exit checklist task...") },
+                                                modifier = Modifier.weight(1f),
+                                                singleLine = true,
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            IconButton(
+                                                onClick = {
+                                                    val clean = newExitCheckItemText.trim()
+                                                    if (clean.isNotBlank()) {
+                                                        exitStickyNoteChecklist = exitStickyNoteChecklist + StickyNoteCheckItem(text = clean)
+                                                        newExitCheckItemText = ""
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(theme.primary.copy(alpha = 0.16f))
+                                            ) {
+                                                Icon(Icons.Default.Add, contentDescription = "Add Exit Item", tint = theme.primary)
+                                            }
+                                        }
+
+                                        if (exitStickyNoteChecklist.isNotEmpty()) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(theme.surfaceVariant)
+                                                    .border(1.dp, theme.border, RoundedCornerShape(10.dp))
+                                                    .padding(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                exitStickyNoteChecklist.forEachIndexed { index, item ->
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                            modifier = Modifier.weight(1f)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.CheckBoxOutlineBlank,
+                                                                contentDescription = null,
+                                                                tint = theme.textSecondary,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                            Text(
+                                                                text = item.text,
+                                                                fontSize = 12.5.sp,
+                                                                color = theme.textPrimary
+                                                            )
+                                                        }
+                                                        IconButton(
+                                                            onClick = {
+                                                                exitStickyNoteChecklist = exitStickyNoteChecklist.filterIndexed { i, _ -> i != index }
+                                                            },
+                                                            modifier = Modifier.size(28.dp)
+                                                        ) {
+                                                            Icon(
+                                                                Icons.Default.Close,
+                                                                contentDescription = "Remove Exit Item",
+                                                                tint = theme.textSecondary,
+                                                                modifier = Modifier.size(15.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel", color = theme.textSecondary)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            onSave(
+                                exitAutoLaunchAppEnabled,
+                                if (exitAutoLaunchAppEnabled) exitAutoLaunchPackage else "",
+                                if (exitAutoLaunchAppEnabled) exitAutoLaunchAppName else "",
+                                exitAutoSmsEnabled,
+                                if (exitAutoSmsEnabled) exitAutoSmsRecipients else emptyList(),
+                                if (exitAutoSmsEnabled) exitAutoSmsMessage else "",
+                                exitPhoneSettingsEnabled,
+                                if (exitPhoneSettingsEnabled) exitPhoneSettings else PhoneSettingsConfig(),
+                                exitStickyNoteEnabled,
+                                if (exitStickyNoteEnabled) exitStickyNoteText else "",
+                                if (exitStickyNoteEnabled) exitStickyNoteChecklist else emptyList()
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = theme.primary,
+                            contentColor = theme.onPrimary
+                        )
+                    ) {
+                        Text("Save Exit Actions", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhoneSettingsEditor(
+    config: PhoneSettingsConfig,
+    onConfigChange: (PhoneSettingsConfig) -> Unit,
+    hasWriteSettings: Boolean,
+    onRequestWriteSettings: () -> Unit
+) {
+    val theme = LocalContextPulseTheme.current
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = "Choose hardware toggles to adjust automatically. Leave any row on Unchanged to keep its current state.",
+            fontSize = 11.5.sp,
+            color = theme.textSecondary,
+            lineHeight = 16.sp
+        )
+
+        if (config.orientationLocked != ToggleSettingAction.UNCHANGED && !hasWriteSettings) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0x1AEF4444))
+                    .border(1.dp, Color(0x44EF4444), RoundedCornerShape(10.dp))
+                    .padding(10.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Modify System Settings permission is needed to toggle Orientation Lock.",
+                        fontSize = 11.5.sp,
+                        color = Color(0xFFEF4444)
+                    )
+                    Button(
+                        onClick = onRequestWriteSettings,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text("Grant Settings Permission", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                }
+            }
+        }
+
+        // 1. Wi-Fi
+        SettingToggleRow(
+            icon = Icons.Default.Wifi,
+            title = "Wi-Fi",
+            selected = config.wifi,
+            options = listOf(
+                ToggleSettingAction.UNCHANGED to "Unchanged",
+                ToggleSettingAction.ON to "On",
+                ToggleSettingAction.OFF to "Off"
+            ),
+            onSelect = { onConfigChange(config.copy(wifi = it)) }
+        )
+
+        // 2. Mobile Data
+        SettingToggleRow(
+            icon = Icons.Default.NetworkCell,
+            title = "Mobile Data",
+            selected = config.mobileData,
+            options = listOf(
+                ToggleSettingAction.UNCHANGED to "Unchanged",
+                ToggleSettingAction.ON to "On",
+                ToggleSettingAction.OFF to "Off"
+            ),
+            onSelect = { onConfigChange(config.copy(mobileData = it)) }
+        )
+
+        // 3. Volume Mode (Ringer / Vibrate / Silent)
+        SettingToggleRow(
+            icon = Icons.Default.VolumeUp,
+            title = "Volume Mode",
+            selected = config.ringerVolume,
+            options = listOf(
+                RingerVolumeAction.UNCHANGED to "Unchanged",
+                RingerVolumeAction.RINGER to "Ringer",
+                RingerVolumeAction.VIBRATE to "Vibrate",
+                RingerVolumeAction.SILENT to "Silent"
+            ),
+            onSelect = { onConfigChange(config.copy(ringerVolume = it)) }
+        )
+
+        // 4. NFC
+        SettingToggleRow(
+            icon = Icons.Default.Nfc,
+            title = "NFC",
+            selected = config.nfc,
+            options = listOf(
+                ToggleSettingAction.UNCHANGED to "Unchanged",
+                ToggleSettingAction.ON to "On",
+                ToggleSettingAction.OFF to "Off"
+            ),
+            onSelect = { onConfigChange(config.copy(nfc = it)) }
+        )
+
+        // 5. Lock Orientation
+        SettingToggleRow(
+            icon = Icons.Default.ScreenLockRotation,
+            title = "Lock Orientation",
+            selected = config.orientationLocked,
+            options = listOf(
+                ToggleSettingAction.UNCHANGED to "Unchanged",
+                ToggleSettingAction.ON to "Lock",
+                ToggleSettingAction.OFF to "Auto-Rotate"
+            ),
+            onSelect = { onConfigChange(config.copy(orientationLocked = it)) }
+        )
+
+        if (config.wifi != ToggleSettingAction.UNCHANGED ||
+            config.mobileData != ToggleSettingAction.UNCHANGED ||
+            config.nfc != ToggleSettingAction.UNCHANGED
+        ) {
+            Text(
+                text = "Note: On Android 10+, OS security may open the quick-toggle panel when Wi-Fi, Mobile Data, or NFC state needs changing.",
+                fontSize = 10.5.sp,
+                color = theme.textSecondary,
+                lineHeight = 14.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun <T> SettingToggleRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    selected: T,
+    options: List<Pair<T, String>>,
+    onSelect: (T) -> Unit
+) {
+    val theme = LocalContextPulseTheme.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(theme.surfaceVariant)
+            .border(1.dp, theme.border, RoundedCornerShape(10.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = theme.primary, modifier = Modifier.size(16.dp))
+            Text(
+                text = title,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = theme.textPrimary
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            options.forEach { (value, label) ->
+                val isSel = selected == value
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isSel) theme.primary else theme.surface)
+                        .border(1.dp, if (isSel) theme.primary else theme.border, RoundedCornerShape(8.dp))
+                        .clickable { onSelect(value) }
+                        .padding(vertical = 7.dp, horizontal = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isSel) theme.onPrimary else theme.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmsAutomationEditor(
+    description: String,
+    recipients: List<SmsRecipient>,
+    onRecipientsChange: (List<SmsRecipient>) -> Unit,
+    message: String,
+    onMessageChange: (String) -> Unit,
+    messagePlaceholder: String
+) {
+    val theme = LocalContextPulseTheme.current
+    val context = LocalContext.current
+
+    val contactPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val contactUri = result.data?.data ?: return@rememberLauncherForActivityResult
+        try {
+            var pickedName = ""
+            var pickedPhone = ""
+
+            val projection = arrayOf(
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER
+            )
+            context.contentResolver.query(contactUri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                    val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    if (nameIdx >= 0) pickedName = cursor.getString(nameIdx)?.trim().orEmpty()
+                    if (numIdx >= 0) pickedPhone = cursor.getString(numIdx)?.trim().orEmpty()
+                }
+            }
+
+            if (pickedPhone.isBlank()) {
+                Toast.makeText(context, "Selected contact has no phone number", Toast.LENGTH_SHORT).show()
+                return@rememberLauncherForActivityResult
+            }
+
+            val normalizedNew = pickedPhone.filter { it.isDigit() || it == '+' }
+            val alreadyExists = recipients.any {
+                it.phoneNumber.filter { c -> c.isDigit() || c == '+' } == normalizedNew
+            }
+            if (alreadyExists) {
+                Toast.makeText(context, "${pickedName.ifBlank { pickedPhone }} is already added", Toast.LENGTH_SHORT).show()
+            } else {
+                onRecipientsChange(
+                    recipients + SmsRecipient(
+                        name = pickedName,
+                        phoneNumber = pickedPhone
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Toast.makeText(context, "Unable to read selected contact", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = description,
+            fontSize = 11.5.sp,
+            color = theme.textSecondary,
+            lineHeight = 16.sp
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Selected Contacts (${recipients.size})",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = theme.textPrimary
+            )
+        }
+
+        OutlinedButton(
+            onClick = {
+                val pickIntent = Intent(
+                    Intent.ACTION_PICK,
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+                ).apply {
+                    type = ContactsContract.CommonDataKinds.Phone.CONTENT_TYPE
+                }
+                try {
+                    contactPickerLauncher.launch(pickIntent)
+                } catch (_: Exception) {
+                    Toast.makeText(context, "No Contacts app available on this device", Toast.LENGTH_SHORT).show()
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = theme.primary),
+            border = BorderStroke(1.dp, theme.primary.copy(alpha = 0.5f))
+        ) {
+            Icon(Icons.Default.Contacts, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Choose Recipient from Contacts", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+        }
+
+        if (recipients.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(theme.surfaceVariant)
+                    .border(1.dp, theme.border, RoundedCornerShape(10.dp))
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                recipients.forEach { recipient ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = null,
+                                tint = theme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = recipient.displayLabel(),
+                                fontSize = 12.5.sp,
+                                color = theme.textPrimary,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                onRecipientsChange(recipients.filterNot { it.id == recipient.id })
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Remove Recipient",
+                                tint = theme.textSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Message Text",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = theme.textPrimary
+            )
+            OutlinedTextField(
+                value = message,
+                onValueChange = onMessageChange,
+                placeholder = { Text(messagePlaceholder) },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                maxLines = 5,
+                shape = RoundedCornerShape(10.dp)
+            )
+        }
+    }
+}
+

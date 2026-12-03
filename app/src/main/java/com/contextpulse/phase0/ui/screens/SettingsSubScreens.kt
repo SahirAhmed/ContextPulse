@@ -55,6 +55,7 @@ enum class SettingsSubScreen {
     BLOCKED_APP_GROUPS,
     SECURITY_LOCK,
     BACKGROUND_RELIABILITY,
+    SUPPORT,
     RESET_APP,
     ABOUT
 }
@@ -117,7 +118,7 @@ fun SettingsSubPageHeader(
  * scrolled content never enters the notification/status bar region.
  */
 @Composable
-private fun SettingsSubPageContainer(
+internal fun SettingsSubPageContainer(
     category: String,
     title: String,
     onBack: () -> Unit,

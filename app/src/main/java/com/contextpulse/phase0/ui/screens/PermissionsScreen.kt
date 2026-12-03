@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.*
 import com.contextpulse.phase0.ui.components.contextPulseScrollbar
@@ -55,6 +56,7 @@ fun PermissionsScreen(
     onRequestLocation: () -> Unit,
     onRequestBluetooth: () -> Unit,
     onRequestNotifications: () -> Unit,
+    onRequestSms: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val theme = LocalContextPulseTheme.current
@@ -353,10 +355,23 @@ fun PermissionsScreen(
                 DetailedPermissionCard(
                     icon = Icons.Outlined.Layers,
                     title = "Display Over Other Apps",
-                    subtitle = "Display distraction barrier popup when restricted apps are launched",
+                    subtitle = "Display distraction barrier popup & App Drawer overlay during active Modes",
                     isGranted = state.overlayEnabled,
                     onToggle = { permissionsRepository.openOverlaySettings(context) },
                     onOpenSettings = { permissionsRepository.openOverlaySettings(context) },
+                    modifier = cardMod
+                )
+            },
+            { cardMod ->
+                DetailedPermissionCard(
+                    icon = Icons.Outlined.Sms,
+                    title = "Send SMS Text Messages",
+                    subtitle = "Automatically message selected contacts when entering or leaving a context",
+                    isGranted = state.smsEnabled,
+                    onToggle = { granted ->
+                        if (granted) onRequestSms() else permissionsRepository.openAppSettings(context)
+                    },
+                    onOpenSettings = { permissionsRepository.openAppSettings(context) },
                     modifier = cardMod
                 )
             }

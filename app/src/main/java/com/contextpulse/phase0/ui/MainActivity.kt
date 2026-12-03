@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity() {
                                 themeRepository.setTheme(themeKey)
                                 try {
                                     com.contextpulse.phase0.widget.ContextPulseWidgetProvider.updateAllWidgets(applicationContext)
+                                    com.contextpulse.phase0.system.AppDrawerOverlayManager.syncActiveContext(applicationContext)
                                 } catch (e: Throwable) {
                                     // Ignored
                                 }
@@ -630,6 +631,11 @@ fun ContextPulseMainScreen(
                                         } else {
                                             permissionsRepository.openNotificationSettings(context)
                                         }
+                                    },
+                                    onRequestSms = {
+                                        permissionLauncher.launch(
+                                            arrayOf(Manifest.permission.SEND_SMS)
+                                        )
                                     }
                                 )
                             }
@@ -696,6 +702,8 @@ fun ContextPulseMainScreen(
                             onResetConfigurations = {
                                 contextEngine.deactivateRoom()
                                 baselineStateManager.resetBaseline()
+                                com.contextpulse.phase0.system.DeviceBaselineStore.clear(context)
+                                com.contextpulse.phase0.system.AppDrawerOverlayManager.clear(context)
                                 SystemControllers.restoreBrightness(context)
                                 SystemControllers.restoreDnd(context)
                                 SystemControllers.applyEyeComfort(context, false)

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.SupportAgent
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -129,6 +130,11 @@ fun SettingsScreen(
             }
             SettingsSubScreen.BACKGROUND_RELIABILITY -> {
                 BackgroundReliabilitySubScreen(
+                    onBack = { currentSubScreen = SettingsSubScreen.MAIN }
+                )
+            }
+            SettingsSubScreen.SUPPORT -> {
+                SupportSubScreen(
                     onBack = { currentSubScreen = SettingsSubScreen.MAIN }
                 )
             }
@@ -316,7 +322,19 @@ private fun SettingsMainMenu(
             )
         }
 
-        // Setting Item 6: Reset Application (Danger Zone)
+        // Setting Item 7: Support
+        item {
+            SettingsNavigationRow(
+                icon = Icons.Outlined.SupportAgent,
+                iconTint = theme.primary,
+                iconBg = theme.primary.copy(alpha = 0.15f),
+                title = "Support",
+                subtitle = "Send a message to the team, report an issue, or share feedback",
+                onClick = { onNavigateTo(SettingsSubScreen.SUPPORT) }
+            )
+        }
+
+        // Setting Item 8: Reset Application (Danger Zone)
         item {
             SettingsNavigationRow(
                 icon = Icons.Outlined.DeleteOutline,

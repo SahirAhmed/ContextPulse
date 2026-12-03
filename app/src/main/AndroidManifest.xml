@@ -16,6 +16,13 @@
     <uses-permission android:name="android.permission.NFC" />
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
 
+    <!-- Network & Wi-Fi State Permissions (Support & Phone Settings automation) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+
     <!-- Camera Permission for In-App QR Code Scanner -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -39,6 +46,10 @@
 
     <!-- Hardware requirements (set to required="false" for seamless emulator testing) -->
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+
+    <!-- Optional Auto-Send Text Message (SMS) Automation -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <!-- Queries block for package inspection -->
     <queries>
@@ -311,6 +322,13 @@
         <!-- Dynamic Floating Timer Overlay Service for Sleep & App Usage Limits -->
         <service
             android:name="com.contextpulse.phase0.system.FloatingTimerOverlayService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Expandable Floating App Drawer Overlay Service (Up to 4 Quick Apps) -->
+        <service
+            android:name="com.contextpulse.phase0.system.AppDrawerOverlayService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync" />

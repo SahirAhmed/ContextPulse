@@ -55,8 +55,11 @@ data class ProfileActivationLog(
     val triggerSource: TriggerSource = TriggerSource.BLE_BEACON
 ) {
     val timestampMillis: Long get() = timestamp
+    val isDeactivation: Boolean
+        get() = toProfileName.equals("Baseline", ignoreCase = true) ||
+            toProfileName.equals("Baseline (Default)", ignoreCase = true)
     val fromRoomName: String? get() = fromProfileName?.takeIf { it.isNotBlank() }
-    val toRoomName: String? get() = toProfileName.takeIf { it.isNotBlank() && !it.equals("Baseline", ignoreCase = true) }
+    val toRoomName: String? get() = toProfileName.takeIf { it.isNotBlank() && !isDeactivation }
 
     fun getFormattedTime(): String {
         return SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(timestamp))

@@ -3,15 +3,39 @@ package com.contextpulse.phase0.system
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import com.contextpulse.phase0.model.ContextItem
 import com.contextpulse.phase0.model.ContextTimeframeMode
 import com.contextpulse.phase0.model.TriggerSource
 import com.contextpulse.phase0.repository.ActivationLogRepository
 import com.contextpulse.phase0.repository.RoomProfileRepository
 import com.contextpulse.phase0.ui.StickyNoteOverlayActivity
 import com.contextpulse.phase0.widget.ContextPulseWidgetProvider
-import com.contextpulse.phase0.system.AppUsageBudgetManager
 
 object ProfileActivationHelper {
+
+    private const val PREFS_ORIGIN = "contextpulse_activation_origin_v1"
+    private const val KEY_ORIGIN_ROOM_ID = "origin_room_id"
+    private const val KEY_ORIGIN_SOURCE = "origin_source"
+
+    fun getLastActivationSource(context: Context, roomId: String): TriggerSource? {
+        val prefs = context.getSharedPreferences(PREFS_ORIGIN, Context.MODE_PRIVATE)
+        val savedRoom = prefs.getString(KEY_ORIGIN_ROOM_ID, null) ?: return null
+        if (savedRoom != roomId) return null
+        val src = prefs.getString(KEY_ORIGIN_SOURCE, null) ?: return null
+        return TriggerSource.fromString(src)
+    }
+
+    private fun setActivationOrigin(context: Context, roomId: String?, source: TriggerSource?) {
+        val prefs = context.getSharedPreferences(PREFS_ORIGIN, Context.MODE_PRIVATE)
+        if (roomId.isNullOrBlank() || source == null) {
+            prefs.edit().clear().apply()
+        } else {
+            prefs.edit()
+                .putString(KEY_ORIGIN_ROOM_ID, roomId)
+                .putString(KEY_ORIGIN_SOURCE, source.name)
+                .apply()
+        }
+    }
 
     fun activateProfile(
         context: Context,
@@ -27,7 +51,23 @@ object ProfileActivationHelper {
         val targetRoom = roomRepo.rooms.value.find { it.id == roomId } ?: return false
         val previousRoomName = outgoingRoom?.name
 
-        // 1. Update Context Engine & Room Repo
+        // 0 -> 1 invariant: capture real OS baseline BEFORE applying any context settings;
+        // on 1 -> 2 switches DeviceBaselineStore preserves the pre-context baseline untouched.
+        if (outgoingRoom == null) {
+            DeviceBaselineStore.captureIfAbsent(context, roomId)
+        } else if (outgoingRoom.id != roomId) {
+            // Leaving outgoing context on 1 -> 2 switch: run context-level On-Exit automations
+            val incomingMode = targetRoom.profile.resolveActiveMode()
+            val allowExitApp = !(incomingMode.autoLaunchAppEnabled && incomingMode.autoLaunchPackage.isNotBlank())
+            executeExitActions(
+                context = context,
+                outgoingRoom = outgoingRoom,
+                runExitAutoLaunch = allowExitApp
+            )
+        }
+
+        // 1. Update Context Engine & Room Repo & Origin tracking
+        setActivationOrigin(context, roomId, triggerSource)
         contextEngine.activateRoom(roomId)
         roomRepo.setActiveRoom(roomId)
 
@@ -57,16 +97,12 @@ object ProfileActivationHelper {
                 toContextName = targetRoom.name,
                 reason = reason
             )
-        } catch (e: Throwable) {
-            // Ignored
-        }
+        } catch (_: Throwable) {}
 
         // 5. Update all widgets
         try {
             ContextPulseWidgetProvider.updateAllWidgets(context)
-        } catch (e: Throwable) {
-            // Ignored
-        }
+        } catch (_: Throwable) {}
 
         // 6. Persist active configuration snapshot (never overwrites if preview is active)
         ActiveConfigSnapshotManager.captureCurrentActive(context)
@@ -77,79 +113,208 @@ object ProfileActivationHelper {
         return true
     }
 
+    /**
+     * Unified deactivation path returning the device to its exact pre-context baseline settings
+     * captured before any context was activated (works for 1->0 and 1->2->0), running On-Exit actions,
+     * clearing overlays/restrictions, recording the exit reason in Activity History, and refreshing widgets.
+     */
+    fun deactivateToBaseline(
+        context: Context,
+        triggerSource: TriggerSource = TriggerSource.MANUAL,
+        reason: String = "Context deactivated and returned to baseline settings"
+    ): Boolean {
+        val roomRepo = RoomProfileRepository.getInstance(context)
+        val activationLogRepo = ActivationLogRepository.getInstance(context)
+        val contextEngine = ContextEngine.getInstance(context)
+
+        val outgoingRoom = roomRepo.activeRoom.value ?: run {
+            DeviceBaselineStore.restoreAndClear(context)
+            SystemControllers.applyEyeComfort(context, false)
+            AppDrawerOverlayManager.clear(context)
+            AppUsageBudgetManager.setActiveContextBudgets(context, null, null, emptyList())
+            AppRestrictionMonitor.setRestrictedPackages(emptySet(), null)
+            AppRestrictionMonitor.stopContinuousMonitoring()
+            FloatingTimerOverlayManager.clearBudgetOverlay(context)
+            setActivationOrigin(context, null, null)
+            return false
+        }
+
+        // 1. Deactivate room state first
+        setActivationOrigin(context, null, null)
+        contextEngine.deactivateRoom()
+        roomRepo.setActiveRoom(null)
+
+        // 2. Clear restrictions & floating overlays cleanly BEFORE running On-Exit actions
+        AppUsageBudgetManager.setActiveContextBudgets(context, null, null, emptyList())
+        AppRestrictionMonitor.setRestrictedPackages(emptySet(), null)
+        AppRestrictionMonitor.stopContinuousMonitoring()
+        FloatingTimerOverlayManager.clearBudgetOverlay(context)
+        AppDrawerOverlayManager.clear(context)
+
+        // 3. Restore true pre-context device baseline
+        DeviceBaselineStore.restoreAndClear(context)
+        SystemControllers.applyEyeComfort(context, false)
+        ModeScheduleManager.cancelBoundaryAlarm(context)
+
+        // 4. Execute context-level On-Exit automations after baseline restoration
+        val exitDelta = executeExitActions(
+            context = context,
+            outgoingRoom = outgoingRoom,
+            runExitAutoLaunch = true
+        )
+
+        // 5. Capture baseline active config snapshot & log deactivation with clear reasoning
+        ActiveConfigSnapshotManager.captureCurrentActive(context)
+        val fullReason = if (exitDelta.isNotEmpty()) {
+            "$reason (Baseline restored • ${exitDelta.joinToString(" • ")})"
+        } else {
+            "$reason (Baseline settings restored)"
+        }
+        activationLogRepo.logActivation(
+            toProfileName = "Baseline (Default)",
+            fromProfileName = outgoingRoom.name,
+            reason = fullReason,
+            triggerSource = triggerSource
+        )
+
+        // 6. Notify & refresh all home widgets
+        try {
+            ContextPulseNotificationManager.getInstance(context).notifyContextChanged(
+                fromContextName = outgoingRoom.name,
+                toContextName = "Baseline (Default)",
+                reason = reason
+            )
+        } catch (_: Throwable) {}
+
+        try {
+            ContextPulseWidgetProvider.updateAllWidgets(context)
+        } catch (_: Throwable) {}
+
+        return true
+    }
+
+    /**
+     * Toggles an active context off (back to baseline) when the same trigger/widget/button
+     * is invoked again, or switches/activates the target context when inactive or different.
+     */
     fun toggleOrActivateFromTrigger(
         context: Context,
         roomId: String,
         triggerSource: TriggerSource,
-        triggerName: String
+        triggerName: String,
+        reasonOverride: String? = null
     ): Boolean {
         val roomRepo = RoomProfileRepository.getInstance(context)
         val activeId = roomRepo.activeRoomId.value
         val targetRoom = roomRepo.rooms.value.find { it.id == roomId } ?: return false
 
-        // QR Code triggers should only activate and never deactivate if scanned again
-        if (triggerSource == TriggerSource.QR_CODE) {
-            activateProfile(
-                context = context,
-                roomId = roomId,
-                triggerSource = triggerSource,
-                reason = "Activated via $triggerName QR scan"
-            )
-            Toast.makeText(context, "Activated '${targetRoom.name}' via QR", Toast.LENGTH_SHORT).show()
-            return true
-        }
-
         return if (activeId == roomId) {
-            // Already active: deactivate back to baseline
-            val contextEngine = ContextEngine.getInstance(context)
-            val actLog = ActivationLogRepository.getInstance(context)
-            contextEngine.deactivateRoom()
-            roomRepo.setActiveRoom(null)
-            SystemControllers.restoreBrightness(context)
-            SystemControllers.restoreDnd(context)
-            SystemControllers.applyEyeComfort(context, false)
-            AppRestrictionMonitor.setRestrictedPackages(emptySet(), null)
-            AppRestrictionMonitor.stopContinuousMonitoring()
-            AppUsageBudgetManager.setActiveContextBudgets(context, null, null, emptyList())
-            FloatingTimerOverlayManager.clearBudgetOverlay(context)
-            ActiveConfigSnapshotManager.captureCurrentActive(context)
-            ModeScheduleManager.cancelBoundaryAlarm(context)
-            actLog.logActivation(
-                toProfileName = "Baseline (Default)",
-                fromProfileName = targetRoom.name,
-                reason = "Deactivated via $triggerName scan",
-                triggerSource = triggerSource
+            val exitReason = reasonOverride ?: when (triggerSource) {
+                TriggerSource.QR_CODE -> "QR code re-scanned ($triggerName): deactivated '${targetRoom.name}'"
+                TriggerSource.NFC_TAG -> "NFC tag re-tapped ($triggerName): deactivated '${targetRoom.name}'"
+                TriggerSource.BLE_BEACON -> "Left BLE beacon range ($triggerName): deactivated '${targetRoom.name}'"
+                TriggerSource.MANUAL -> "Tapped '${targetRoom.name}' again ($triggerName): deactivated context"
+                TriggerSource.SYSTEM_RESTORE -> "System restore deactivated '${targetRoom.name}'"
+            }
+            deactivateToBaseline(
+                context = context,
+                triggerSource = triggerSource,
+                reason = exitReason
             )
-            try {
-                ContextPulseNotificationManager.getInstance(context).notifyContextChanged(
-                    fromContextName = targetRoom.name,
-                    toContextName = "Baseline (Default)",
-                    reason = "Trigger deactivated: $triggerName"
-                )
-            } catch (e: Throwable) {
-                // Ignored
+            val toastText = when (triggerSource) {
+                TriggerSource.QR_CODE -> "QR re-scanned: '${targetRoom.name}' deactivated"
+                TriggerSource.NFC_TAG -> "NFC re-tapped: '${targetRoom.name}' deactivated"
+                else -> "Deactivated '${targetRoom.name}' • Baseline restored"
             }
-            try {
-                ContextPulseWidgetProvider.updateAllWidgets(context)
-            } catch (e: Throwable) {
-                // Ignored
-            }
-            Toast.makeText(context, "Deactivated '${targetRoom.name}'", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
             true
         } else {
+            val enterReason = reasonOverride ?: when (triggerSource) {
+                TriggerSource.QR_CODE -> "Activated via QR code scan ($triggerName)"
+                TriggerSource.NFC_TAG -> "Activated via NFC tag tap ($triggerName)"
+                TriggerSource.BLE_BEACON -> "Activated via BLE beacon ($triggerName)"
+                TriggerSource.MANUAL -> "Activated manually ($triggerName)"
+                TriggerSource.SYSTEM_RESTORE -> "Restored '${targetRoom.name}'"
+            }
             activateProfile(
                 context = context,
                 roomId = roomId,
                 triggerSource = triggerSource,
-                reason = "Activated via $triggerName scan"
+                reason = enterReason
             )
             Toast.makeText(context, "Activated '${targetRoom.name}'", Toast.LENGTH_SHORT).show()
             true
         }
     }
 
+    private fun executeExitActions(
+        context: Context,
+        outgoingRoom: ContextItem,
+        runExitAutoLaunch: Boolean
+    ): List<String> {
+        if (SnoozeManager.getInstance(context).isSnoozeActive()) {
+            return emptyList()
+        }
+        val profile = outgoingRoom.profile
+        val summary = mutableListOf<String>()
+
+        // 1. Exit Auto-Open App
+        if (runExitAutoLaunch && profile.exitAutoLaunchAppEnabled && profile.exitAutoLaunchPackage.isNotBlank()) {
+            launchTargetApp(context, profile.exitAutoLaunchPackage)
+            val appLabel = profile.exitAutoLaunchAppName.ifBlank { profile.exitAutoLaunchPackage }
+            summary.add("Exit opened $appLabel")
+        }
+
+        // 2. Exit Auto-Send SMS
+        if (profile.exitAutoSmsEnabled &&
+            profile.exitAutoSmsRecipients.isNotEmpty() &&
+            profile.exitAutoSmsMessage.isNotBlank()
+        ) {
+            val sent = SmsAutomationHelper.sendAutomatedSms(
+                context = context,
+                recipients = profile.exitAutoSmsRecipients,
+                messageBody = profile.exitAutoSmsMessage,
+                dedupeKey = "exit_${outgoingRoom.id}",
+                isExitAction = true
+            )
+            if (sent) {
+                summary.add("Exit SMS sent (${profile.exitAutoSmsRecipients.size})")
+            }
+        }
+
+        // 3. Exit Phone Settings
+        if (profile.exitPhoneSettingsEnabled && profile.exitPhoneSettings.hasAnyConfigured()) {
+            val exitPhoneResults = SystemControllers.applyPhoneSettings(
+                context = context,
+                config = profile.exitPhoneSettings,
+                allowInteractivePanels = true
+            )
+            if (exitPhoneResults.isNotEmpty()) {
+                summary.add("Exit Phone Settings (${exitPhoneResults.joinToString(", ")})")
+            }
+        }
+
+        // 4. Exit Sticky Note Overlay
+        if (profile.exitStickyNoteEnabled &&
+            (profile.exitStickyNoteText.isNotBlank() || profile.exitStickyNoteChecklist.isNotEmpty())
+        ) {
+            StickyNoteOverlayActivity.show(
+                context = context,
+                contextName = outgoingRoom.name,
+                modeName = "On Exit",
+                noteText = profile.exitStickyNoteText,
+                checklist = profile.exitStickyNoteChecklist
+            )
+            summary.add("Exit Sticky Note shown")
+        }
+
+        return summary
+    }
+
     /**
-     * Reapplies automations for the currently active context (e.g. after snooze ends).
+     * Reapplies continuous automations for the currently active context (e.g., on scheduled mode
+     * boundary transitions, after preview ends, or after snooze ends). Does NOT re-fire one-shot
+     * entry/exit actions like Auto-Open App, Sticky Note, or Auto-SMS.
      */
     fun reapplyCurrentActive(context: Context) {
         val roomRepo = RoomProfileRepository.getInstance(context)
@@ -157,14 +322,17 @@ object ProfileActivationHelper {
         val snoozeManager = SnoozeManager.getInstance(context)
 
         if (snoozeManager.isSnoozeActive()) {
-            // Suspended
-            SystemControllers.restoreBrightness(context)
-            SystemControllers.restoreDnd(context)
+            // Temporarily suspended
+            DeviceBaselineStore.restoreBrightnessToBaseline(context)
+            DeviceBaselineStore.restoreDndToBaseline(context)
+            DeviceBaselineStore.restoreOrientationToBaseline(context)
+            DeviceBaselineStore.restoreRingerToBaseline(context)
             SystemControllers.applyEyeComfort(context, false)
             AppUsageBudgetManager.setActiveContextBudgets(context, null, null, emptyList())
             AppRestrictionMonitor.setRestrictedPackages(emptySet(), null)
             AppRestrictionMonitor.stopContinuousMonitoring()
             FloatingTimerOverlayManager.clearBudgetOverlay(context)
+            AppDrawerOverlayManager.clear(context)
             return
         }
 
@@ -174,19 +342,33 @@ object ProfileActivationHelper {
             if (activeMode.brightnessEnabled) {
                 SystemControllers.applyBrightness(context, activeMode.brightnessLevel)
             } else {
-                SystemControllers.restoreBrightness(context)
+                DeviceBaselineStore.restoreBrightnessToBaseline(context)
             }
 
             if (activeMode.dndEnabled) {
                 SystemControllers.applyDndMode(context, activeMode.dndMode)
             } else {
-                SystemControllers.restoreDnd(context)
+                DeviceBaselineStore.restoreDndToBaseline(context)
             }
 
             if (activeMode.eyeComfortEnabled) {
                 SystemControllers.applyEyeComfort(context, true, activeMode.eyeComfortLevel)
             } else {
                 SystemControllers.applyEyeComfort(context, false)
+            }
+
+            if (activeMode.phoneSettingsEnabled && activeMode.phoneSettings.hasAnyConfigured()) {
+                val cfg = activeMode.phoneSettings
+                if (cfg.orientationLocked == com.contextpulse.phase0.model.ToggleSettingAction.UNCHANGED) {
+                    DeviceBaselineStore.restoreOrientationToBaseline(context)
+                }
+                if (cfg.ringerVolume == com.contextpulse.phase0.model.RingerVolumeAction.UNCHANGED) {
+                    DeviceBaselineStore.restoreRingerToBaseline(context)
+                }
+                SystemControllers.applyPhoneSettings(context, cfg, allowInteractivePanels = false)
+            } else {
+                DeviceBaselineStore.restoreOrientationToBaseline(context)
+                DeviceBaselineStore.restoreRingerToBaseline(context)
             }
 
             val hasRestricted = activeMode.appRestrictionsEnabled &&
@@ -213,15 +395,21 @@ object ProfileActivationHelper {
                 FloatingTimerOverlayManager.clearBudgetOverlay(context)
             }
 
+            // Sync App Drawer floating overlay with active mode
+            AppDrawerOverlayManager.syncForMode(context, activeRoom.name, activeMode)
+
             ModeScheduleManager.scheduleNextBoundaryAlarm(context)
         } else {
-            SystemControllers.restoreBrightness(context)
-            SystemControllers.restoreDnd(context)
+            DeviceBaselineStore.restoreBrightnessToBaseline(context)
+            DeviceBaselineStore.restoreDndToBaseline(context)
+            DeviceBaselineStore.restoreOrientationToBaseline(context)
+            DeviceBaselineStore.restoreRingerToBaseline(context)
             SystemControllers.applyEyeComfort(context, false)
             AppUsageBudgetManager.setActiveContextBudgets(context, null, null, emptyList())
             AppRestrictionMonitor.setRestrictedPackages(emptySet(), null)
             AppRestrictionMonitor.stopContinuousMonitoring()
             FloatingTimerOverlayManager.clearBudgetOverlay(context)
+            AppDrawerOverlayManager.clear(context)
             ModeScheduleManager.cancelBoundaryAlarm(context)
         }
     }
@@ -248,8 +436,6 @@ object ProfileActivationHelper {
 
     /**
      * Applies automations of a specific mode directly for real-time live preview.
-     * Uses ActiveConfigSnapshotManager to freeze current active configurations in SharedPreferences
-     * so they can be reliably restored without loss.
      */
     fun previewModeAutomations(
         context: Context,
@@ -261,10 +447,8 @@ object ProfileActivationHelper {
 
     /**
      * Restores device state after a mode preview session ends.
-     * Retrieves the persistent snapshot from SharedPreferences and faithfully restores all settings.
      */
     fun restoreAfterPreview(context: Context, restoreRoomId: String? = null) {
         ActiveConfigSnapshotManager.endPreview(context)
     }
 }
-

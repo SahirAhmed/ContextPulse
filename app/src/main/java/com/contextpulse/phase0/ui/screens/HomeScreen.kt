@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
@@ -21,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.contextpulse.phase0.model.ActivationLogEntry
@@ -473,16 +475,20 @@ private fun ActiveContextCard(
 
                     HorizontalDivider(color = theme.border.copy(alpha = 0.5f), thickness = 0.8.dp)
 
+                    val hasAppDrawer = activeMode?.appDrawerEnabled == true && activeMode.appDrawerApps.isNotEmpty()
                     val hasAutoLaunch = activeMode?.autoLaunchAppEnabled == true && activeMode.autoLaunchPackage.isNotBlank()
+                    val hasAutoSms = activeMode?.autoSmsEnabled == true && activeMode.autoSmsRecipients.isNotEmpty() && activeMode.autoSmsMessage.isNotBlank()
                     val hasDnd = activeMode?.dndEnabled == true
                     val hasEyeComfort = activeMode?.eyeComfortEnabled == true
+                    val hasPhoneSettings = activeMode?.phoneSettingsEnabled == true && activeMode.phoneSettings.hasAnyConfigured()
                     val hasRestrictedApps = activeMode?.appRestrictionsEnabled == true && (activeMode.totalRestrictedCount > 0)
                     val hasBrightness = activeMode?.brightnessEnabled == true
                     val hasStickyNote = activeMode?.stickyNoteEnabled == true && (activeMode.stickyNoteText.isNotBlank() || activeMode.stickyNoteChecklist.isNotEmpty())
+                    val hasContextExit = activeRoom?.profile?.hasAnyExitAction() == true
 
-                    val hasAnyAction = hasAutoLaunch || hasDnd || hasEyeComfort || hasRestrictedApps || hasBrightness || hasStickyNote
+                    val hasAnyAction = hasAppDrawer || hasAutoLaunch || hasAutoSms || hasDnd || hasEyeComfort || hasPhoneSettings || hasRestrictedApps || hasBrightness || hasStickyNote
 
-                    if (!hasAnyAction) {
+                    if (!hasAnyAction && !hasContextExit) {
                         Text(
                             text = "No automations currently enabled",
                             fontSize = 11.5.sp,
@@ -492,6 +498,38 @@ private fun ActiveContextCard(
                         )
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            // 1. App Drawer
+                            if (hasAppDrawer) {
+                                val appsSummary = activeMode!!.appDrawerApps.joinToString(", ") {
+                                    it.appName.ifBlank { it.packageName }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(theme.surface)
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ViewModule,
+                                        contentDescription = null,
+                                        tint = theme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "App Drawer (${activeMode.appDrawerApps.size}/4): $appsSummary",
+                                        fontSize = 12.sp,
+                                        color = theme.textPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            // 2. Auto-Open App
                             if (hasAutoLaunch) {
                                 Row(
                                     modifier = Modifier
@@ -509,7 +547,7 @@ private fun ActiveContextCard(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "Auto-Opens: ${activeMode!!.autoLaunchAppName.ifBlank { activeMode.autoLaunchPackage }}",
+                                        text = "Auto-Open App: ${activeMode!!.autoLaunchAppName.ifBlank { activeMode.autoLaunchPackage }}",
                                         fontSize = 12.sp,
                                         color = theme.textPrimary,
                                         fontWeight = FontWeight.SemiBold
@@ -517,6 +555,34 @@ private fun ActiveContextCard(
                                 }
                             }
 
+                            // 3. Auto-Send Text Message
+                            if (hasAutoSms) {
+                                val count = activeMode!!.autoSmsRecipients.size
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(theme.surface)
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Sms,
+                                        contentDescription = null,
+                                        tint = theme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Auto-Send Text Message: $count recipient${if (count == 1) "" else "s"}",
+                                        fontSize = 12.sp,
+                                        color = theme.textPrimary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+
+                            // 4. Do Not Disturb
                             if (hasDnd) {
                                 val dndLabel = when (activeMode!!.dndMode) {
                                     "PRIORITY_ONLY" -> "Priority Only"
@@ -540,7 +606,7 @@ private fun ActiveContextCard(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "DND Mode: $dndLabel",
+                                        text = "Do Not Disturb: $dndLabel",
                                         fontSize = 12.sp,
                                         color = theme.textPrimary,
                                         fontWeight = FontWeight.SemiBold
@@ -548,6 +614,7 @@ private fun ActiveContextCard(
                                 }
                             }
 
+                            // 5. Eye Comfort
                             if (hasEyeComfort) {
                                 Row(
                                     modifier = Modifier
@@ -573,6 +640,35 @@ private fun ActiveContextCard(
                                 }
                             }
 
+                            // 6. Phone Settings
+                            if (hasPhoneSettings) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(theme.surface)
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PhonelinkSetup,
+                                        contentDescription = null,
+                                        tint = theme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Phone Settings: ${activeMode!!.phoneSettings.summaryLabel()}",
+                                        fontSize = 12.sp,
+                                        color = theme.textPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            // 7. Restricted Apps
                             if (hasRestrictedApps) {
                                 val blockedCount = activeMode!!.outrightBlockedCount
                                 val budgetCount = activeMode.budgetedAppsCount
@@ -608,6 +704,7 @@ private fun ActiveContextCard(
                                 }
                             }
 
+                            // 8. Screen Brightness
                             if (hasBrightness) {
                                 Row(
                                     modifier = Modifier
@@ -625,7 +722,7 @@ private fun ActiveContextCard(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "Brightness: ${activeMode!!.brightnessLevel}%",
+                                        text = "Screen Brightness: ${activeMode!!.brightnessLevel}%",
                                         fontSize = 12.sp,
                                         color = theme.textPrimary,
                                         fontWeight = FontWeight.SemiBold
@@ -633,6 +730,7 @@ private fun ActiveContextCard(
                                 }
                             }
 
+                            // 9. Sticky Note
                             if (hasStickyNote) {
                                 Row(
                                     modifier = Modifier
@@ -671,6 +769,49 @@ private fun ActiveContextCard(
                                         fontSize = 11.5.sp,
                                         color = theme.primary,
                                         fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
+                            // Context-level On-Exit indicator
+                            if (hasContextExit) {
+                                val prof = activeRoom!!.profile
+                                val exitParts = buildList {
+                                    if (prof.exitAutoLaunchAppEnabled && prof.exitAutoLaunchPackage.isNotBlank()) {
+                                        add("Open ${prof.exitAutoLaunchAppName.ifBlank { prof.exitAutoLaunchPackage }}")
+                                    }
+                                    if (prof.exitAutoSmsEnabled && prof.exitAutoSmsRecipients.isNotEmpty() && prof.exitAutoSmsMessage.isNotBlank()) {
+                                        add("SMS (${prof.exitAutoSmsRecipients.size})")
+                                    }
+                                    if (prof.exitPhoneSettingsEnabled && prof.exitPhoneSettings.hasAnyConfigured()) {
+                                        add("Phone Settings")
+                                    }
+                                    if (prof.exitStickyNoteEnabled && (prof.exitStickyNoteText.isNotBlank() || prof.exitStickyNoteChecklist.isNotEmpty())) {
+                                        add("Sticky Note")
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(theme.primary.copy(alpha = 0.08f))
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                                        contentDescription = null,
+                                        tint = theme.accent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "On Exit: ${exitParts.joinToString(" • ")}",
+                                        fontSize = 11.5.sp,
+                                        color = theme.accent,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -930,7 +1071,7 @@ private fun CompactLogRow(entry: ActivationLogEntry) {
                         text = "${entry.triggerSource.label} • ${entry.reason}",
                         color = theme.textSecondary,
                         fontSize = 11.5.sp,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }

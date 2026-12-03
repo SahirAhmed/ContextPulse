@@ -251,3 +251,174 @@ class BaselineStateManager(
         return report
     }
 }
+
+/**
+ * Persistent Real-OS Device Baseline Store:
+ * - Captures actual Android system settings (brightness mode/value, ringer mode, DND interruption filter)
+ *   ONLY when entering a context from Baseline (0 -> 1).
+ * - Preserves the original pre-context baseline untouched across direct context switches (1 -> 2),
+ *   so when the user later exits back to Baseline (1 -> 0) all hardware settings revert to what
+ *   the device actually had before any context was activated.
+ */
+object DeviceBaselineStore {
+    private const val TAG = "DeviceBaselineStore"
+    private const val PREFS_NAME = "contextpulse_real_device_baseline_v1"
+    private const val KEY_HAS_BASELINE = "has_baseline"
+    private const val KEY_BRIGHTNESS_MODE = "brightness_mode"
+    private const val KEY_BRIGHTNESS_VALUE = "brightness_value"
+    private const val KEY_RINGER_MODE = "ringer_mode"
+    private const val KEY_DND_FILTER = "dnd_filter"
+    private const val KEY_ACCEL_ROTATION = "accel_rotation"
+    private const val KEY_WIFI_ENABLED = "wifi_enabled"
+    private const val KEY_INITIAL_ROOM_ID = "initial_room_id"
+    private const val KEY_CAPTURED_AT = "captured_at"
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    @Synchronized
+    fun hasSavedBaseline(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_HAS_BASELINE, false)
+
+    /**
+     * Captures live OS device baseline ONLY if no baseline is currently saved (0 -> 1).
+     * Never overwrites an existing baseline during 1 -> 2 context-to-context switches.
+     */
+    @Synchronized
+    fun captureIfAbsent(context: Context, initialRoomId: String) {
+        val p = prefs(context)
+        if (p.getBoolean(KEY_HAS_BASELINE, false)) {
+            Log.d(TAG, "Preserving existing pre-context OS baseline during 1->2 transition (origin room=${p.getString(KEY_INITIAL_ROOM_ID, "")})")
+            return
+        }
+        val snap = SystemControllers.takeSystemStateSnapshot(context)
+        val wifiCode = when (snap.wifiEnabled) {
+            true -> 1
+            false -> 0
+            null -> -1
+        }
+        p.edit()
+            .putBoolean(KEY_HAS_BASELINE, true)
+            .putInt(KEY_BRIGHTNESS_MODE, snap.brightnessMode)
+            .putInt(KEY_BRIGHTNESS_VALUE, snap.brightnessValue)
+            .putInt(KEY_RINGER_MODE, snap.ringerMode)
+            .putInt(KEY_DND_FILTER, snap.dndFilter)
+            .putInt(KEY_ACCEL_ROTATION, snap.accelerometerRotation)
+            .putInt(KEY_WIFI_ENABLED, wifiCode)
+            .putString(KEY_INITIAL_ROOM_ID, initialRoomId)
+            .putLong(KEY_CAPTURED_AT, snap.timestamp)
+            .commit()
+        Log.i(TAG, "Captured real OS baseline before context '$initialRoomId': brightMode=${snap.brightnessMode}, bright=${snap.brightnessValue}, dnd=${snap.dndFilter}, ringer=${snap.ringerMode}, rot=${snap.accelerometerRotation}")
+    }
+
+    @Synchronized
+    fun getSavedSnapshot(context: Context): SystemStateSnapshot? {
+        val p = prefs(context)
+        if (!p.getBoolean(KEY_HAS_BASELINE, false)) return null
+        val wifiCode = p.getInt(KEY_WIFI_ENABLED, -1)
+        val wifiVal: Boolean? = when (wifiCode) {
+            1 -> true
+            0 -> false
+            else -> null
+        }
+        return SystemStateSnapshot(
+            brightnessMode = p.getInt(KEY_BRIGHTNESS_MODE, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC),
+            brightnessValue = p.getInt(KEY_BRIGHTNESS_VALUE, 128),
+            ringerMode = p.getInt(KEY_RINGER_MODE, android.media.AudioManager.RINGER_MODE_NORMAL),
+            dndFilter = p.getInt(KEY_DND_FILTER, android.app.NotificationManager.INTERRUPTION_FILTER_ALL),
+            accelerometerRotation = p.getInt(KEY_ACCEL_ROTATION, -1),
+            wifiEnabled = wifiVal,
+            timestamp = p.getLong(KEY_CAPTURED_AT, System.currentTimeMillis())
+        )
+    }
+
+    /**
+     * Restores just the saved OS brightness when moving from a context that set brightness
+     * to another context (1 -> 2) that does NOT control brightness.
+     */
+    @Synchronized
+    fun restoreBrightnessToBaseline(context: Context) {
+        SystemControllers.restoreBrightness(context)
+        val snap = getSavedSnapshot(context) ?: return
+        if (SystemControllers.canModifySystemSettings(context)) {
+            try {
+                android.provider.Settings.System.putInt(
+                    context.contentResolver,
+                    android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    snap.brightnessMode
+                )
+                if (snap.brightnessMode == android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) {
+                    android.provider.Settings.System.putInt(
+                        context.contentResolver,
+                        android.provider.Settings.System.SCREEN_BRIGHTNESS,
+                        snap.brightnessValue.coerceIn(1, 255)
+                    )
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed restoring individual brightness baseline", e)
+            }
+        }
+    }
+
+    /**
+     * Restores just the saved OS DND state when moving from a context that set DND
+     * to another context (1 -> 2) that does NOT control DND.
+     */
+    @Synchronized
+    fun restoreDndToBaseline(context: Context) {
+        val snap = getSavedSnapshot(context)
+        if (snap != null && SystemControllers.isDndAccessGranted(context)) {
+            try {
+                SystemControllers.setAutomaticZenRuleState(context, "ContextPulse Room Rule", false)
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                nm?.setInterruptionFilter(snap.dndFilter)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed restoring individual DND baseline", e)
+            }
+        } else {
+            SystemControllers.restoreDnd(context)
+        }
+    }
+
+    /**
+     * Restores saved orientation lock when moving to a context/mode that doesn't override orientation.
+     */
+    @Synchronized
+    fun restoreOrientationToBaseline(context: Context) {
+        val snap = getSavedSnapshot(context) ?: return
+        SystemControllers.restoreOrientation(context, snap.accelerometerRotation)
+    }
+
+    /**
+     * Restores saved ringer mode when moving to a context/mode that doesn't override ringer volume.
+     */
+    @Synchronized
+    fun restoreRingerToBaseline(context: Context) {
+        val snap = getSavedSnapshot(context) ?: return
+        SystemControllers.restoreRinger(context, snap.ringerMode)
+    }
+
+    /**
+     * Full restoration on exit (1 -> 0): restores saved OS settings and clears baseline snapshot.
+     */
+    @Synchronized
+    fun restoreAndClear(context: Context): Boolean {
+        val snap = getSavedSnapshot(context)
+        val restored = if (snap != null) {
+            Log.i(TAG, "Restoring pre-context OS baseline: brightMode=${snap.brightnessMode}, bright=${snap.brightnessValue}, dnd=${snap.dndFilter}, ringer=${snap.ringerMode}, rot=${snap.accelerometerRotation}")
+            SystemControllers.restoreSystemState(context, snap)
+        } else {
+            SystemControllers.restoreBrightness(context)
+            SystemControllers.restoreDnd(context)
+            true
+        }
+        prefs(context).edit().clear().commit()
+        return restored
+    }
+
+    @Synchronized
+    fun clear(context: Context) {
+        prefs(context).edit().clear().commit()
+    }
+}
+

@@ -185,14 +185,14 @@ object ActiveConfigSnapshotManager {
         if (brightnessEnabled) {
             SystemControllers.applyBrightness(context, brightnessLevel)
         } else {
-            SystemControllers.restoreBrightness(context)
+            DeviceBaselineStore.restoreBrightnessToBaseline(context)
         }
 
         // 2. Restore DND
         if (dndEnabled) {
             SystemControllers.applyDndMode(context, dndMode)
         } else {
-            SystemControllers.restoreDnd(context)
+            DeviceBaselineStore.restoreDndToBaseline(context)
         }
 
         // 3. Restore Eye Comfort
@@ -202,11 +202,12 @@ object ActiveConfigSnapshotManager {
             SystemControllers.applyEyeComfort(context, false)
         }
 
-        // 4. Clear preview app restrictions & budgets cleanly (step 7 reapplies exact active mode rules)
+        // 4. Clear preview app restrictions & overlays cleanly (step 7 reapplies exact active mode rules)
         AppUsageBudgetManager.setActiveContextBudgets(context, null, null, emptyList())
         AppRestrictionMonitor.setRestrictedPackages(emptySet(), null)
         AppRestrictionMonitor.stopContinuousMonitoring()
         FloatingTimerOverlayManager.clearBudgetOverlay(context)
+        AppDrawerOverlayManager.clear(context)
 
         // 5. Restore Active Context in RoomProfileRepository
         val roomRepo = RoomProfileRepository.getInstance(context)
@@ -276,6 +277,11 @@ object ActiveConfigSnapshotManager {
             SystemControllers.applyEyeComfort(context, false)
         }
 
+        // Phone Settings
+        if (mode.phoneSettingsEnabled && mode.phoneSettings.hasAnyConfigured()) {
+            SystemControllers.applyPhoneSettings(context, mode.phoneSettings, allowInteractivePanels = true)
+        }
+
         // Apps Blocked & Usage Budgets
         val hasRestricted = mode.appRestrictionsEnabled &&
             (mode.restrictedApps.isNotEmpty() || mode.appBudgets.isNotEmpty())
@@ -315,6 +321,22 @@ object ActiveConfigSnapshotManager {
                 noteText = mode.stickyNoteText,
                 checklist = mode.stickyNoteChecklist
             )
+        }
+
+        // App Drawer Overlay Preview
+        if (mode.appDrawerEnabled && mode.appDrawerApps.isNotEmpty()) {
+            AppDrawerOverlayManager.syncPreview(context, contextName, mode.appDrawerApps)
+        } else {
+            AppDrawerOverlayManager.clear(context)
+        }
+
+        // Safe Preview Notice for Auto-SMS (never sends real texts during preview)
+        if (mode.autoSmsEnabled && mode.autoSmsRecipients.isNotEmpty()) {
+            Toast.makeText(
+                context,
+                "Preview: Auto-SMS ready for ${mode.autoSmsRecipients.size} contact(s) (not sent in preview)",
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 

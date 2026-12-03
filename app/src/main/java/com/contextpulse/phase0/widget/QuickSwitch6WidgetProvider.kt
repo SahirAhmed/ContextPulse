@@ -61,16 +61,7 @@ class QuickSwitch6WidgetProvider : AppWidgetProvider() {
             val remainingSnoozeMins = snoozeManager.getRemainingMinutes()
 
             val chosenProfileIds = WidgetPreferences.getChosenProfileIds(context, appWidgetId, MAX_SLOTS)
-            val chosenRooms = mutableListOf<RoomItem?>()
-            for (id in chosenProfileIds) {
-                val match = allRooms.find { it.id == id }
-                if (match != null) {
-                    chosenRooms.add(match)
-                }
-            }
-            while (chosenRooms.size < MAX_SLOTS) {
-                chosenRooms.add(null)
-            }
+            val validRooms = chosenProfileIds.mapNotNull { id -> allRooms.find { it.id == id } }.take(MAX_SLOTS)
 
             // 1. Theme-based Widget Root Background Card (4x2 dimensions)
             val bgBitmap = ContextPulseWidgetProvider.createCardBitmap(
@@ -122,7 +113,7 @@ class QuickSwitch6WidgetProvider : AppWidgetProvider() {
             )
             remoteViews.setOnClickPendingIntent(R.id.widget_btn_configure, configPendingIntent)
 
-            // 3. Render 6 Context Slots
+            // 3. Render 1..6 Context Slots dynamically (no "+ Context" empty slots)
             val slotContainers = listOf(
                 R.id.slot_1_container, R.id.slot_2_container, R.id.slot_3_container,
                 R.id.slot_4_container, R.id.slot_5_container, R.id.slot_6_container
@@ -144,91 +135,129 @@ class QuickSwitch6WidgetProvider : AppWidgetProvider() {
                 R.id.slot_4_indicator, R.id.slot_5_indicator, R.id.slot_6_indicator
             )
 
+            // Map chosen items to exact XML indices:
+            // - 0 items -> single configure card spanning widget
+            // - 1..3 items -> single row (row_2_container GONE), fills height
+            // - 4 items -> balanced 2x2 grid (slots 0,1 and 3,4)
+            // - 5..6 items -> 2 rows (slots 0..2 and 3..4/5)
+            val mappedRooms = arrayOfNulls<RoomItem>(MAX_SLOTS)
+            val showRow2 = validRooms.size >= 4
+            remoteViews.setViewVisibility(R.id.row_1_container, View.VISIBLE)
+            remoteViews.setViewVisibility(R.id.row_2_container, if (showRow2) View.VISIBLE else View.GONE)
+
+            if (validRooms.isEmpty()) {
+                for (i in 0 until MAX_SLOTS) {
+                    remoteViews.setViewVisibility(slotContainers[i], if (i == 0) View.VISIBLE else View.GONE)
+                }
+                val emptyCardBitmap = ContextPulseWidgetProvider.createCardBitmap(
+                    widthPx = 600,
+                    heightPx = 230,
+                    cornerRadiusPx = 20f,
+                    fillColor = (currentTheme.surfaceHex.toInt() and 0x00FFFFFF) or 0x44000000,
+                    strokeColor = currentTheme.borderHex.toInt(),
+                    strokeWidthPx = 1.5f
+                )
+                remoteViews.setImageViewBitmap(slotBgs[0], emptyCardBitmap)
+                remoteViews.setTextViewText(slotTitles[0], "+ Select Contexts")
+                remoteViews.setTextColor(slotTitles[0], currentTheme.tertiaryHex.toInt())
+                remoteViews.setTextViewText(slotStatuses[0], "Tap to configure up to 6 contexts")
+                remoteViews.setTextColor(slotStatuses[0], currentTheme.textSecondaryHex.toInt())
+                remoteViews.setViewVisibility(slotIndicators[0], View.GONE)
+                remoteViews.setOnClickPendingIntent(slotContainers[0], configPendingIntent)
+                return remoteViews
+            }
+
+            if (validRooms.size == 4) {
+                mappedRooms[0] = validRooms[0]
+                mappedRooms[1] = validRooms[1]
+                mappedRooms[3] = validRooms[2]
+                mappedRooms[4] = validRooms[3]
+            } else {
+                validRooms.forEachIndexed { idx, room -> mappedRooms[idx] = room }
+            }
+
+            val row1Count = (0..2).count { mappedRooms[it] != null }.coerceAtLeast(1)
+            val row2Count = (3..5).count { mappedRooms[it] != null }.coerceAtLeast(1)
+            val cardHeightPx = if (showRow2) 115 else 230
+
             for (i in 0 until MAX_SLOTS) {
                 val containerId = slotContainers[i]
+                val room = mappedRooms[i]
+                if (room == null) {
+                    remoteViews.setViewVisibility(containerId, View.GONE)
+                    continue
+                }
+                remoteViews.setViewVisibility(containerId, View.VISIBLE)
+
+                val rowCount = if (i < 3) row1Count else row2Count
+                val cardWidthPx = when (rowCount) {
+                    1 -> 600
+                    2 -> 310
+                    else -> 210
+                }
+
                 val bgId = slotBgs[i]
                 val titleId = slotTitles[i]
                 val statusId = slotStatuses[i]
                 val indicatorId = slotIndicators[i]
-                val room = chosenRooms.getOrNull(i)
+                val isActive = room.id == activeRoomId
 
-                if (room != null) {
-                    val isActive = room.id == activeRoomId
-
-                    if (isActive) {
-                        val activeCardBitmap = ContextPulseWidgetProvider.createCardBitmap(
-                            widthPx = 210,
-                            heightPx = 115,
-                            cornerRadiusPx = 20f,
-                            fillColor = currentTheme.primaryHex.toInt(),
-                            strokeColor = null
-                        )
-                        remoteViews.setImageViewBitmap(bgId, activeCardBitmap)
-                        remoteViews.setTextViewText(titleId, room.name)
-                        remoteViews.setTextColor(titleId, currentTheme.onPrimaryHex.toInt())
-
-                        val activeLabel = if (isSnoozed && remainingSnoozeMins > 0) {
-                            "PAUSED (${remainingSnoozeMins}m)"
-                        } else {
-                            "ACTIVE"
-                        }
-                        remoteViews.setTextViewText(statusId, activeLabel)
-                        remoteViews.setTextColor(statusId, currentTheme.onPrimaryHex.toInt())
-
-                        val dotColor = if (isSnoozed && remainingSnoozeMins > 0) {
-                            0xFFF59E0B.toInt()
-                        } else {
-                            currentTheme.onPrimaryHex.toInt()
-                        }
-                        remoteViews.setImageViewBitmap(indicatorId, ContextPulseWidgetProvider.createDotBitmap(16, dotColor))
-                        remoteViews.setViewVisibility(indicatorId, View.VISIBLE)
-                    } else {
-                        val inactiveCardBitmap = ContextPulseWidgetProvider.createCardBitmap(
-                            widthPx = 210,
-                            heightPx = 115,
-                            cornerRadiusPx = 20f,
-                            fillColor = currentTheme.surfaceVariantHex.toInt(),
-                            strokeColor = currentTheme.borderHex.toInt(),
-                            strokeWidthPx = 2f
-                        )
-                        remoteViews.setImageViewBitmap(bgId, inactiveCardBitmap)
-                        remoteViews.setTextViewText(titleId, room.name)
-                        remoteViews.setTextColor(titleId, currentTheme.textPrimaryHex.toInt())
-
-                        remoteViews.setTextViewText(statusId, "Switch")
-                        remoteViews.setTextColor(statusId, currentTheme.tertiaryHex.toInt())
-                        remoteViews.setViewVisibility(indicatorId, View.GONE)
-                    }
-
-                    val switchIntent = Intent(context, QuickSwitch6WidgetProvider::class.java).apply {
-                        action = ACTION_SWITCH_PROFILE
-                        putExtra(EXTRA_ROOM_ID, room.id)
-                    }
-                    val switchPendingIntent = PendingIntent.getBroadcast(
-                        context,
-                        50000 + (appWidgetId * 10) + i,
-                        switchIntent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                    )
-                    remoteViews.setOnClickPendingIntent(containerId, switchPendingIntent)
-                } else {
-                    val emptyCardBitmap = ContextPulseWidgetProvider.createCardBitmap(
-                        widthPx = 210,
-                        heightPx = 115,
+                if (isActive) {
+                    val activeCardBitmap = ContextPulseWidgetProvider.createCardBitmap(
+                        widthPx = cardWidthPx,
+                        heightPx = cardHeightPx,
                         cornerRadiusPx = 20f,
-                        fillColor = (currentTheme.surfaceHex.toInt() and 0x00FFFFFF) or 0x44000000,
-                        strokeColor = currentTheme.borderHex.toInt(),
-                        strokeWidthPx = 1.5f
+                        fillColor = currentTheme.primaryHex.toInt(),
+                        strokeColor = null
                     )
-                    remoteViews.setImageViewBitmap(bgId, emptyCardBitmap)
-                    remoteViews.setTextViewText(titleId, "+ Context")
-                    remoteViews.setTextColor(titleId, currentTheme.tertiaryHex.toInt())
-                    remoteViews.setTextViewText(statusId, "Configure")
-                    remoteViews.setTextColor(statusId, currentTheme.textSecondaryHex.toInt())
-                    remoteViews.setViewVisibility(indicatorId, View.GONE)
+                    remoteViews.setImageViewBitmap(bgId, activeCardBitmap)
+                    remoteViews.setTextViewText(titleId, room.name)
+                    remoteViews.setTextColor(titleId, currentTheme.onPrimaryHex.toInt())
 
-                    remoteViews.setOnClickPendingIntent(containerId, configPendingIntent)
+                    val activeLabel = if (isSnoozed && remainingSnoozeMins > 0) {
+                        "PAUSED (${remainingSnoozeMins}m)"
+                    } else {
+                        "ACTIVE • Tap to exit"
+                    }
+                    remoteViews.setTextViewText(statusId, activeLabel)
+                    remoteViews.setTextColor(statusId, currentTheme.onPrimaryHex.toInt())
+
+                    val dotColor = if (isSnoozed && remainingSnoozeMins > 0) {
+                        0xFFF59E0B.toInt()
+                    } else {
+                        currentTheme.onPrimaryHex.toInt()
+                    }
+                    remoteViews.setImageViewBitmap(indicatorId, ContextPulseWidgetProvider.createDotBitmap(16, dotColor))
+                    remoteViews.setViewVisibility(indicatorId, View.VISIBLE)
+                } else {
+                    val inactiveCardBitmap = ContextPulseWidgetProvider.createCardBitmap(
+                        widthPx = cardWidthPx,
+                        heightPx = cardHeightPx,
+                        cornerRadiusPx = 20f,
+                        fillColor = currentTheme.surfaceVariantHex.toInt(),
+                        strokeColor = currentTheme.borderHex.toInt(),
+                        strokeWidthPx = 2f
+                    )
+                    remoteViews.setImageViewBitmap(bgId, inactiveCardBitmap)
+                    remoteViews.setTextViewText(titleId, room.name)
+                    remoteViews.setTextColor(titleId, currentTheme.textPrimaryHex.toInt())
+
+                    remoteViews.setTextViewText(statusId, "Switch")
+                    remoteViews.setTextColor(statusId, currentTheme.tertiaryHex.toInt())
+                    remoteViews.setViewVisibility(indicatorId, View.GONE)
                 }
+
+                val switchIntent = Intent(context, QuickSwitch6WidgetProvider::class.java).apply {
+                    action = ACTION_SWITCH_PROFILE
+                    putExtra(EXTRA_ROOM_ID, room.id)
+                }
+                val switchPendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    50000 + (appWidgetId * 10) + i,
+                    switchIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                remoteViews.setOnClickPendingIntent(containerId, switchPendingIntent)
             }
 
             return remoteViews
@@ -255,19 +284,12 @@ class QuickSwitch6WidgetProvider : AppWidgetProvider() {
             ACTION_SWITCH_PROFILE -> {
                 val roomId = intent.getStringExtra(EXTRA_ROOM_ID)
                 if (!roomId.isNullOrBlank()) {
-                    val roomRepo = RoomProfileRepository.getInstance(context)
-                    val targetRoom = roomRepo.rooms.value.find { it.id == roomId }
-
-                    val success = ProfileActivationHelper.activateProfile(
+                    ProfileActivationHelper.toggleOrActivateFromTrigger(
                         context = context,
                         roomId = roomId,
                         triggerSource = TriggerSource.MANUAL,
-                        reason = "Switched via Home Screen Widget"
+                        triggerName = "Quick Switch (6) Widget"
                     )
-
-                    if (success && targetRoom != null) {
-                        Toast.makeText(context, "ContextPulse: '${targetRoom.name}' context activated", Toast.LENGTH_SHORT).show()
-                    }
                     ContextPulseWidgetProvider.updateAllWidgets(context)
                 }
             }

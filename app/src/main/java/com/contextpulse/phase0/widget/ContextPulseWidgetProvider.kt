@@ -68,17 +68,7 @@ class ContextPulseWidgetProvider : AppWidgetProvider() {
             val remainingSnoozeMins = snoozeManager.getRemainingMinutes()
 
             val chosenProfileIds = WidgetPreferences.getChosenProfileIds(context, appWidgetId)
-            val chosenRooms = mutableListOf<RoomItem?>()
-            for (id in chosenProfileIds) {
-                val match = allRooms.find { it.id == id }
-                if (match != null) {
-                    chosenRooms.add(match)
-                }
-            }
-
-            while (chosenRooms.size < 3) {
-                chosenRooms.add(null)
-            }
+            val validRooms = chosenProfileIds.mapNotNull { id -> allRooms.find { it.id == id } }.take(3)
 
             // 1. Theme-based Widget Root Background Card
             val bgBitmap = createCardBitmap(
@@ -125,28 +115,57 @@ class ContextPulseWidgetProvider : AppWidgetProvider() {
             )
             remoteViews.setOnClickPendingIntent(R.id.widget_btn_configure, configPendingIntent)
 
-            // 3. Render 3 Context Slots
+            // 3. Render 1..3 Context Slots dynamically (hiding unused slots so remaining fill the space)
             val slotContainers = listOf(R.id.slot_1_container, R.id.slot_2_container, R.id.slot_3_container)
             val slotBgs = listOf(R.id.slot_1_bg, R.id.slot_2_bg, R.id.slot_3_bg)
             val slotTitles = listOf(R.id.slot_1_title, R.id.slot_2_title, R.id.slot_3_title)
             val slotStatuses = listOf(R.id.slot_1_status, R.id.slot_2_status, R.id.slot_3_status)
             val slotIndicators = listOf(R.id.slot_1_indicator, R.id.slot_2_indicator, R.id.slot_3_indicator)
 
-            for (i in 0 until 3) {
-                val containerId = slotContainers[i]
-                val bgId = slotBgs[i]
-                val titleId = slotTitles[i]
-                val statusId = slotStatuses[i]
-                val indicatorId = slotIndicators[i]
+            if (validRooms.isEmpty()) {
+                remoteViews.setViewVisibility(slotContainers[0], View.VISIBLE)
+                remoteViews.setViewVisibility(slotContainers[1], View.GONE)
+                remoteViews.setViewVisibility(slotContainers[2], View.GONE)
 
-                val room = chosenRooms.getOrNull(i)
+                val emptyCardBitmap = createCardBitmap(
+                    widthPx = 600,
+                    heightPx = 110,
+                    cornerRadiusPx = 20f,
+                    fillColor = (currentTheme.surfaceHex.toInt() and 0x00FFFFFF) or 0x44000000,
+                    strokeColor = currentTheme.borderHex.toInt(),
+                    strokeWidthPx = 1.5f
+                )
+                remoteViews.setImageViewBitmap(slotBgs[0], emptyCardBitmap)
+                remoteViews.setTextViewText(slotTitles[0], "+ Select Contexts")
+                remoteViews.setTextColor(slotTitles[0], currentTheme.tertiaryHex.toInt())
+                remoteViews.setTextViewText(slotStatuses[0], "Tap to configure")
+                remoteViews.setTextColor(slotStatuses[0], currentTheme.textSecondaryHex.toInt())
+                remoteViews.setViewVisibility(slotIndicators[0], View.GONE)
+                remoteViews.setOnClickPendingIntent(slotContainers[0], configPendingIntent)
+            } else {
+                val cardWidthPx = when (validRooms.size) {
+                    1 -> 600
+                    2 -> 310
+                    else -> 210
+                }
+                for (i in 0 until 3) {
+                    val containerId = slotContainers[i]
+                    val room = validRooms.getOrNull(i)
+                    if (room == null) {
+                        remoteViews.setViewVisibility(containerId, View.GONE)
+                        continue
+                    }
+                    remoteViews.setViewVisibility(containerId, View.VISIBLE)
 
-                if (room != null) {
+                    val bgId = slotBgs[i]
+                    val titleId = slotTitles[i]
+                    val statusId = slotStatuses[i]
+                    val indicatorId = slotIndicators[i]
                     val isActive = room.id == activeRoomId
 
                     if (isActive) {
                         val activeCardBitmap = createCardBitmap(
-                            widthPx = 210,
+                            widthPx = cardWidthPx,
                             heightPx = 110,
                             cornerRadiusPx = 20f,
                             fillColor = currentTheme.primaryHex.toInt(),
@@ -159,7 +178,7 @@ class ContextPulseWidgetProvider : AppWidgetProvider() {
                         val activeLabel = if (isSnoozed && remainingSnoozeMins > 0) {
                             "PAUSED (${remainingSnoozeMins}m)"
                         } else {
-                            "ACTIVE"
+                            "ACTIVE • Tap to exit"
                         }
                         remoteViews.setTextViewText(statusId, activeLabel)
                         remoteViews.setTextColor(statusId, currentTheme.onPrimaryHex.toInt())
@@ -174,7 +193,7 @@ class ContextPulseWidgetProvider : AppWidgetProvider() {
                         remoteViews.setViewVisibility(indicatorId, View.VISIBLE)
                     } else {
                         val inactiveCardBitmap = createCardBitmap(
-                            widthPx = 210,
+                            widthPx = cardWidthPx,
                             heightPx = 110,
                             cornerRadiusPx = 20f,
                             fillColor = currentTheme.surfaceVariantHex.toInt(),
@@ -201,24 +220,6 @@ class ContextPulseWidgetProvider : AppWidgetProvider() {
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                     )
                     remoteViews.setOnClickPendingIntent(containerId, switchPendingIntent)
-                } else {
-                    val emptyCardBitmap = createCardBitmap(
-                        widthPx = 210,
-                        heightPx = 110,
-                        cornerRadiusPx = 20f,
-                        fillColor = (currentTheme.surfaceHex.toInt() and 0x00FFFFFF) or 0x44000000,
-                        strokeColor = currentTheme.borderHex.toInt(),
-                        strokeWidthPx = 1.5f
-                    )
-                    remoteViews.setImageViewBitmap(bgId, emptyCardBitmap)
-                    remoteViews.setTextViewText(titleId, "+ Context")
-                    remoteViews.setTextColor(titleId, currentTheme.tertiaryHex.toInt())
-                    remoteViews.setTextViewText(statusId, "Configure")
-                    remoteViews.setTextColor(statusId, currentTheme.textSecondaryHex.toInt())
-                    remoteViews.setViewVisibility(indicatorId, View.GONE)
-
-                    // Tapping empty slot opens widget configuration directly
-                    remoteViews.setOnClickPendingIntent(containerId, configPendingIntent)
                 }
             }
 
@@ -305,19 +306,12 @@ class ContextPulseWidgetProvider : AppWidgetProvider() {
             ACTION_SWITCH_PROFILE -> {
                 val roomId = intent.getStringExtra(EXTRA_ROOM_ID)
                 if (!roomId.isNullOrBlank()) {
-                    val roomRepo = RoomProfileRepository.getInstance(context)
-                    val targetRoom = roomRepo.rooms.value.find { it.id == roomId }
-
-                    val success = ProfileActivationHelper.activateProfile(
+                    ProfileActivationHelper.toggleOrActivateFromTrigger(
                         context = context,
                         roomId = roomId,
                         triggerSource = TriggerSource.MANUAL,
-                        reason = "Switched via Home Screen Widget"
+                        triggerName = "Quick Switch (3) Widget"
                     )
-
-                    if (success && targetRoom != null) {
-                        Toast.makeText(context, "ContextPulse: '${targetRoom.name}' context activated", Toast.LENGTH_SHORT).show()
-                    }
                     updateAllWidgets(context)
                 }
             }

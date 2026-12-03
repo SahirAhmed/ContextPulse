@@ -64,14 +64,23 @@ object QrTriggerHandler {
                 it.name.equals(rawPayload.trim(), ignoreCase = true)
         }
         if (directRoom != null) {
-            ProfileActivationHelper.activateProfile(
+            val wasActive = roomRepo.activeRoomId.value == directRoom.id
+            ProfileActivationHelper.toggleOrActivateFromTrigger(
                 context = context,
                 roomId = directRoom.id,
                 triggerSource = TriggerSource.QR_CODE,
-                reason = "Room QR Code scanned directly"
+                triggerName = directRoom.name,
+                reasonOverride = if (wasActive) {
+                    "Room QR Code re-scanned: deactivated '${directRoom.name}'"
+                } else {
+                    "Room QR Code scanned directly"
+                }
             )
-            val msg = "Room QR Code Scanned: Activated '${directRoom.name}'"
-            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            val msg = if (wasActive) {
+                "Room QR Code Re-scanned: Deactivated '${directRoom.name}'"
+            } else {
+                "Room QR Code Scanned: Activated '${directRoom.name}'"
+            }
             return Pair(true, msg)
         }
 
@@ -111,25 +120,21 @@ object QrTriggerHandler {
 
         val isNfc = trigger.type == TriggerType.NFC_TAG
         val source = if (isNfc) TriggerSource.NFC_TAG else TriggerSource.QR_CODE
-        val reason = if (isNfc) {
-            "NFC Tag tapped: ${trigger.name}"
-        } else {
-            "Room QR Code scanned: ${trigger.name}"
-        }
+        val wasActive = roomRepo.activeRoomId.value == targetRoom.id
 
-        ProfileActivationHelper.activateProfile(
+        ProfileActivationHelper.toggleOrActivateFromTrigger(
             context = context,
             roomId = targetRoom.id,
             triggerSource = source,
-            reason = reason
+            triggerName = trigger.name
         )
 
-        val msg = if (isNfc) {
-            "NFC Tag Tapped: Switched to '${targetRoom.name}'"
-        } else {
-            "Room QR Code Scanned: Activated '${targetRoom.name}'"
+        val msg = when {
+            isNfc && wasActive -> "NFC Tag Re-tapped: Deactivated '${targetRoom.name}'"
+            isNfc -> "NFC Tag Tapped: Switched to '${targetRoom.name}'"
+            wasActive -> "Room QR Code Re-scanned: Deactivated '${targetRoom.name}'"
+            else -> "Room QR Code Scanned: Activated '${targetRoom.name}'"
         }
-        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
         return Pair(true, msg)
     }
 }

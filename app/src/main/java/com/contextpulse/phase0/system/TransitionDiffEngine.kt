@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import com.contextpulse.phase0.model.ContextItem
 import com.contextpulse.phase0.model.ContextTimeframeMode
+import com.contextpulse.phase0.model.RingerVolumeAction
+import com.contextpulse.phase0.model.ToggleSettingAction
 import com.contextpulse.phase0.ui.StickyNoteOverlayActivity
 
 data class TransitionDiffResult(
@@ -76,6 +78,13 @@ object TransitionDiffEngine {
             }
         }
 
+        // 3b. Phone Settings (alphabetically after Eye Comfort)
+        if (incomingMode.phoneSettingsEnabled && incomingMode.phoneSettings.hasAnyConfigured()) {
+            deltas.add("Phone Settings: ${incomingMode.phoneSettings.summaryLabel()}")
+        } else if (outgoingMode?.phoneSettingsEnabled == true && outgoingMode.phoneSettings.hasAnyConfigured()) {
+            deltas.add("Phone Settings: Restored orientation/volume to baseline")
+        }
+
         // 4. App Guard
         val blockedList = if (incomingMode.appRestrictionsEnabled) incomingMode.restrictedApps.toSet() else emptySet()
         val budgetList = if (incomingMode.appRestrictionsEnabled) incomingMode.appBudgets else emptyList()
@@ -88,6 +97,18 @@ object TransitionDiffEngine {
             if (outgoingMode?.appRestrictionsEnabled == true || outgoingMode?.appBudgets?.isNotEmpty() == true) {
                 deltas.add("App Guard: All restrictions cleared")
             }
+        }
+
+        // 5. App Drawer Overlay
+        if (incomingMode.appDrawerEnabled && incomingMode.appDrawerApps.isNotEmpty()) {
+            deltas.add("App Drawer: ${incomingMode.appDrawerApps.size} quick apps")
+        } else if (outgoingMode?.appDrawerEnabled == true) {
+            deltas.add("App Drawer: Hidden")
+        }
+
+        // 6. Auto-Send Text Message (On Arrival)
+        if (incomingMode.autoSmsEnabled && incomingMode.autoSmsRecipients.isNotEmpty() && incomingMode.autoSmsMessage.isNotBlank()) {
+            deltas.add("Auto-SMS: Message ${incomingMode.autoSmsRecipients.size} contact(s)")
         }
 
         val diffSummary = if (deltas.isNotEmpty()) deltas.joinToString(" • ") else "All settings synchronized"
@@ -118,7 +139,7 @@ object TransitionDiffEngine {
             }
         } else {
             if (outgoingMode?.brightnessEnabled == true) {
-                SystemControllers.restoreBrightness(context)
+                DeviceBaselineStore.restoreBrightnessToBaseline(context)
                 deltas.add("Brightness: Restored to baseline")
             }
         }
@@ -135,7 +156,7 @@ object TransitionDiffEngine {
             }
         } else {
             if (outgoingMode?.dndEnabled == true) {
-                SystemControllers.restoreDnd(context)
+                DeviceBaselineStore.restoreDndToBaseline(context)
                 deltas.add("DND: Deactivated (restored to baseline)")
             }
         }
@@ -154,6 +175,29 @@ object TransitionDiffEngine {
                 SystemControllers.applyEyeComfort(context, false)
                 deltas.add("Eye Comfort: Deactivated")
             }
+        }
+
+        // 3b. Phone Settings (Wi-Fi, Mobile Data, Volume, NFC, Orientation Lock)
+        val outPhone = if (outgoingMode?.phoneSettingsEnabled == true) outgoingMode.phoneSettings else null
+        val inPhone = if (incomingMode.phoneSettingsEnabled) incomingMode.phoneSettings else null
+
+        if (outPhone != null && outPhone.orientationLocked != ToggleSettingAction.UNCHANGED &&
+            (inPhone == null || inPhone.orientationLocked == ToggleSettingAction.UNCHANGED)
+        ) {
+            DeviceBaselineStore.restoreOrientationToBaseline(context)
+        }
+        if (outPhone != null && outPhone.ringerVolume != RingerVolumeAction.UNCHANGED &&
+            (inPhone == null || inPhone.ringerVolume == RingerVolumeAction.UNCHANGED)
+        ) {
+            DeviceBaselineStore.restoreRingerToBaseline(context)
+        }
+        if (inPhone != null && inPhone.hasAnyConfigured()) {
+            val phoneDeltas = SystemControllers.applyPhoneSettings(context, inPhone, allowInteractivePanels = true)
+            if (phoneDeltas.isNotEmpty()) {
+                deltas.add("Phone Settings (${phoneDeltas.joinToString(", ")})")
+            }
+        } else if (outPhone?.hasAnyConfigured() == true) {
+            deltas.add("Phone Settings: Restored baseline controls")
         }
 
         // 4. Focus App Restrictions & Per-App Usage Budgets
@@ -201,6 +245,28 @@ object TransitionDiffEngine {
                 checklist = incomingMode.stickyNoteChecklist
             )
             deltas.add("Sticky Note Overlay shown")
+        }
+
+        // 7. Auto-Send Text Message (On Arrival)
+        if (incomingMode.autoSmsEnabled && incomingMode.autoSmsRecipients.isNotEmpty() && incomingMode.autoSmsMessage.isNotBlank()) {
+            val sent = SmsAutomationHelper.sendAutomatedSms(
+                context = context,
+                recipients = incomingMode.autoSmsRecipients,
+                messageBody = incomingMode.autoSmsMessage,
+                dedupeKey = "enter_${incomingContext.id}_${incomingMode.id}",
+                isExitAction = false
+            )
+            if (sent) {
+                deltas.add("Auto-SMS sent (${incomingMode.autoSmsRecipients.size})")
+            }
+        }
+
+        // 8. App Drawer Floating Overlay (up to 4 quick apps)
+        AppDrawerOverlayManager.syncForMode(context, incomingContext.name, incomingMode)
+        if (incomingMode.appDrawerEnabled && incomingMode.appDrawerApps.isNotEmpty()) {
+            deltas.add("App Drawer: ${incomingMode.appDrawerApps.size} quick apps")
+        } else if (outgoingMode?.appDrawerEnabled == true) {
+            deltas.add("App Drawer: Hidden")
         }
 
         val diffSummary = if (deltas.isNotEmpty()) {

@@ -5,4 +5,13 @@
     <string name="widget_quick_switch_3">Quick Switch Context (3)</string>
     <string name="widget_quick_switch_6">Quick Switch Context (6)</string>
     <string name="widget_active_context">Active Context</string>
+    <string name="support_page_category">Help &amp; Feedback</string>
+    <string name="support_page_title">Support</string>
+    <string name="support_hero_title">Contact ContextPulse Support</string>
+    <string name="support_hero_subtitle">Have a question, found a bug, or want to suggest a feature? Send a message directly from the app and our team will review it.</string>
+    <string name="support_send_button">Send Support Message</string>
+    <string name="support_sending_label">Sending…</string>
+    <string name="support_sent_title">Message Sent</string>
+    <string name="support_sent_subtitle">Thank you for contacting ContextPulse Support. Your message has been received.</string>
+    <string name="support_send_another">Send Another Message</string>
 </resources>
